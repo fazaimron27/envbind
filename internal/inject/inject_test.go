@@ -5,7 +5,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/fazaimron27/envbind/internal/profile"
+	"github.com/fazaimron27/envbind/internal/binding"
 )
 
 func TestBuildOverridesAndSorts(t *testing.T) {
@@ -30,7 +30,7 @@ func TestBuildDoesNotMutateBase(t *testing.T) {
 
 func TestBuildRejectsInvalidKey(t *testing.T) {
 	_, err := Build(nil, map[string]string{"bad-key": "v"})
-	if !errors.Is(err, profile.ErrInvalidVar) {
-		t.Fatalf("err = %v, want ErrInvalidVar", err)
+	if !errors.Is(err, binding.ErrInvalidKey) {
+		t.Fatalf("err = %v, want ErrInvalidKey", err)
 	}
 }

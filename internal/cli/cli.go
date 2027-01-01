@@ -14,9 +14,9 @@ Commands:
   arm     Print shell code to bind keys in the current shell
   deploy  Open a shell already carrying a binding
   exec    Run one command carrying a binding
-  config  Show or change defaults (default_environment, shell, keyring_service)
+  config  Show or change defaults (default_binding, shell, keyring_service)
 
-NAME defaults to config default_environment when omitted.
+NAME defaults to config default_binding when omitted.
 Run "envbind" with no command to open the TUI.
 `
 

@@ -42,7 +42,7 @@ func TestSaveLoadRoundTripAndSet(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "sub", "config.json")
 	env := envFrom(map[string]string{"ENVBIND_CONFIG": path})
 	cfg := Defaults()
-	if err := Set(&cfg, "default_environment", "dev"); err != nil {
+	if err := Set(&cfg, "default_binding", "dev"); err != nil {
 		t.Fatal(err)
 	}
 	if err := Set(&cfg, "shell", "/usr/bin/fish"); err != nil {
@@ -72,11 +72,14 @@ func TestSetRejectsUnknownAndInvalid(t *testing.T) {
 	if err := Set(&cfg, "nope", "x"); err == nil || !strings.Contains(err.Error(), "unknown config key") {
 		t.Fatalf("err = %v", err)
 	}
-	if err := Set(&cfg, "default_environment", "bad name"); err == nil {
-		t.Fatal("want error for invalid environment name")
+	if err := Set(&cfg, "default_binding", "bad name"); err == nil {
+		t.Fatal("want error for invalid binding name")
 	}
 	if err := Set(&cfg, "keyring_service", ""); err == nil {
 		t.Fatal("want error for empty keyring_service")
+	}
+	if err := Set(&cfg, "shell", "fish"); err == nil {
+		t.Fatal("want error for relative shell path")
 	}
 }
 
@@ -88,5 +91,22 @@ func TestLoadRejectsBadJSON(t *testing.T) {
 	_, _, err := Load(envFrom(map[string]string{"ENVBIND_CONFIG": path}))
 	if err == nil || !strings.Contains(err.Error(), "parse") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestLoadRejectsUnknownField(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, []byte(`{"default_bindng":"dev"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := Load(envFrom(map[string]string{"ENVBIND_CONFIG": path})); err == nil || !strings.Contains(err.Error(), "unknown field") {
+		t.Fatalf("err = %v, want unknown field error", err)
+	}
+}
+
+func TestSetRejectsInvalidKeyringService(t *testing.T) {
+	cfg := Defaults()
+	if err := Set(&cfg, "keyring_service", "../evil"); err == nil {
+		t.Fatal("want error for path-like keyring_service")
 	}
 }

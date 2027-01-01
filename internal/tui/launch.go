@@ -7,16 +7,17 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/fazaimron27/envbind/internal/binding"
 	"github.com/fazaimron27/envbind/internal/inject"
-	"github.com/fazaimron27/envbind/internal/profile"
+	"github.com/fazaimron27/envbind/internal/shell"
 )
 
-func launchCmd(shell string, env profile.Environment) (*exec.Cmd, error) {
-	resolved, err := exec.LookPath(shell)
+func launchCmd(shellPath string, b binding.Binding) (*exec.Cmd, error) {
+	resolved, err := exec.LookPath(shellPath)
 	if err != nil {
-		return nil, fmt.Errorf("shell %q: %w", shell, err)
+		return nil, fmt.Errorf("shell %q: %w", shellPath, err)
 	}
-	envSlice, err := inject.Build(os.Environ(), env.Vars)
+	envSlice, err := inject.Build(os.Environ(), b.Keys)
 	if err != nil {
 		return nil, err
 	}
@@ -28,20 +29,19 @@ func launchCmd(shell string, env profile.Environment) (*exec.Cmd, error) {
 	return cmd, nil
 }
 
+func (m Model) resolvedShell() string {
+	return shell.ResolvePath(m.shellPath, os.Getenv("SHELL"))
+}
+
 func (m Model) launchCurrent() (tea.Model, tea.Cmd) {
-	shell := m.shellPath
-	if shell == "" {
-		shell = os.Getenv("SHELL")
-	}
-	if shell == "" {
-		shell = "/bin/sh"
-	}
-	cmd, err := launchCmd(shell, m.current)
+	target := m.resolvedShell()
+	cmd, err := launchCmd(target, m.current)
 	if err != nil {
 		m.err = err
 		return m, nil
 	}
 	m.err = nil
+	m.reveal = false
 	return m, tea.ExecProcess(cmd, func(err error) tea.Msg {
 		return launchedMsg{err: err}
 	})

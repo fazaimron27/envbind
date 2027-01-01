@@ -6,7 +6,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/fazaimron27/envbind/internal/profile"
+	"github.com/fazaimron27/envbind/internal/binding"
 )
 
 func TestMemoryCRUD(t *testing.T) {
@@ -15,7 +15,7 @@ func TestMemoryCRUD(t *testing.T) {
 	if list, err := m.List(ctx); err != nil || len(list) != 0 {
 		t.Fatalf("empty list = %v, %v", list, err)
 	}
-	env := profile.Environment{Name: "dev", Vars: map[string]string{"B": "2", "A": "1"}}
+	env := binding.Binding{Name: "dev", Keys: map[string]string{"B": "2", "A": "1"}}
 	if err := m.Save(ctx, env); err != nil {
 		t.Fatal(err)
 	}
@@ -26,7 +26,7 @@ func TestMemoryCRUD(t *testing.T) {
 	if list, _ := m.List(ctx); !reflect.DeepEqual(list, []string{"dev"}) {
 		t.Fatalf("list = %v", list)
 	}
-	env.Vars["A"] = "changed"
+	env.Keys["A"] = "changed"
 	if err := m.Save(ctx, env); err != nil {
 		t.Fatal(err)
 	}
@@ -43,7 +43,7 @@ func TestMemoryCRUD(t *testing.T) {
 
 func TestMemoryRejectsInvalid(t *testing.T) {
 	m := NewMemory()
-	if err := m.Save(context.Background(), profile.Environment{Name: "bad name"}); !errors.Is(err, profile.ErrInvalidName) {
+	if err := m.Save(context.Background(), binding.Binding{Name: "bad name"}); !errors.Is(err, binding.ErrInvalidName) {
 		t.Fatalf("err = %v, want ErrInvalidName", err)
 	}
 	if err := m.Delete(context.Background(), "missing"); !errors.Is(err, ErrNotFound) {

@@ -1,14 +1,14 @@
 package tui
 
 import (
-	"context"
+	"fmt"
 	"strings"
 
 	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/fazaimron27/envbind/internal/profile"
+	"github.com/fazaimron27/envbind/internal/binding"
 	"github.com/fazaimron27/envbind/internal/store"
 )
 
@@ -19,16 +19,19 @@ const (
 	screenDetail
 	screenEdit
 	screenConfirm
+	screenDiscard
 )
 
 type loadedMsg struct {
-	envs []string
-	err  error
+	bindings []string
+	req      int
+	err      error
 }
 
-type envLoadedMsg struct {
-	env profile.Environment
-	err error
+type bindingLoadedMsg struct {
+	binding binding.Binding
+	req     int
+	err     error
 }
 
 type savedMsg struct{ err error }
@@ -39,18 +42,26 @@ type launchedMsg struct{ err error }
 type Model struct {
 	store         store.Store
 	screen        screen
-	envs          []string
+	bindings      []string
 	cursor        int
 	err           error
 	pendingDelete string
-	current       profile.Environment
+	current       binding.Binding
 	reveal        bool
 	width, height int
+	loading       bool
+	loadSeq       int
+	listSeq       int
+	listOffset    int
+	saving        bool
 
-	nameInput  textinput.Model
-	rows       []editRow
-	focusIdx   int
-	editingNew bool
+	nameInput        textinput.Model
+	rows             []editRow
+	focusIdx         int
+	editingNew       bool
+	editOriginal     binding.Binding
+	discardTarget    screen
+	hasDiscardTarget bool
 
 	shellPath string
 }
@@ -60,42 +71,72 @@ type editRow struct {
 	value textinput.Model
 }
 
-// New returns a model showing the environment list.
+// New returns a model showing the binding list.
 func New(s store.Store) Model {
-	return Model{store: s, screen: screenList}
+	return Model{store: s, screen: screenList, loading: true}
 }
 
 // NewWithShell returns a model that deploys the given shell path instead of
 // $SHELL. An empty path keeps the $SHELL fallback.
 func NewWithShell(s store.Store, shellPath string) Model {
-	return Model{store: s, screen: screenList, shellPath: shellPath}
+	return Model{store: s, screen: screenList, shellPath: shellPath, loading: true}
 }
 
 func (m Model) Init() tea.Cmd {
-	return loadList(m.store)
+	return loadList(m.store, m.listSeq)
 }
 
-func loadList(s store.Store) tea.Cmd {
+func loadList(s store.Store, req int) tea.Cmd {
 	return func() tea.Msg {
-		names, err := s.List(context.Background())
-		return loadedMsg{envs: names, err: err}
+		ctx, cancel := store.WithTimeout()
+		defer cancel()
+		names, err := s.List(ctx)
+		return loadedMsg{bindings: names, req: req, err: err}
 	}
 }
 
-func loadEnv(s store.Store, name string) tea.Cmd {
+func loadBinding(s store.Store, name string, req int) tea.Cmd {
 	return func() tea.Msg {
-		env, err := s.Load(context.Background(), name)
-		return envLoadedMsg{env: env, err: err}
+		ctx, cancel := store.WithTimeout()
+		defer cancel()
+		b, err := s.Load(ctx, name)
+		return bindingLoadedMsg{binding: b, req: req, err: err}
 	}
 }
 
-func (m Model) withEnvs(envs []string) Model {
-	m.envs = envs
-	if m.cursor >= len(m.envs) {
-		m.cursor = max(0, len(m.envs)-1)
+func (m Model) withBindings(bindings []string) Model {
+	m.bindings = bindings
+	if m.cursor >= len(m.bindings) {
+		m.cursor = max(0, len(m.bindings)-1)
 	}
 	if m.cursor < 0 {
 		m.cursor = 0
+	}
+	return m.ensureOffset()
+}
+
+func (m Model) listRows() int {
+	rows := m.layout().height - 4
+	if rows < 1 {
+		rows = 1
+	}
+	return rows
+}
+
+func (m Model) ensureOffset() Model {
+	rows := m.listRows()
+	if m.cursor < m.listOffset {
+		m.listOffset = m.cursor
+	}
+	if m.cursor >= m.listOffset+rows {
+		m.listOffset = m.cursor - rows + 1
+	}
+	maxOff := max(0, len(m.bindings)-rows)
+	if m.listOffset > maxOff {
+		m.listOffset = maxOff
+	}
+	if m.listOffset < 0 {
+		m.listOffset = 0
 	}
 	return m
 }
@@ -104,35 +145,51 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
-		return m, nil
+		return m.resizeInputs().ensureOffset(), nil
 	case loadedMsg:
+		if msg.req != m.listSeq {
+			return m, nil
+		}
+		m.loading = false
 		if msg.err != nil {
 			m.err = msg.err
 			return m, nil
 		}
 		m.err = nil
-		return m.withEnvs(msg.envs), nil
-	case envLoadedMsg:
+		return m.withBindings(msg.bindings).ensureOffset(), nil
+	case bindingLoadedMsg:
+		if msg.req != m.loadSeq || m.screen != screenList {
+			return m, nil
+		}
+		if len(m.bindings) == 0 || m.cursor >= len(m.bindings) || m.bindings[m.cursor] != msg.binding.Name {
+			return m, nil
+		}
+		m.loading = false
 		if msg.err != nil {
 			m.err = msg.err
 			return m, nil
 		}
 		m.err = nil
-		m.current = msg.env
+		m.current = msg.binding
 		m.reveal = false
 		m.screen = screenDetail
 		return m, nil
 	case savedMsg:
+		m.saving = false
 		return m.handleSaved(msg)
 	case deletedMsg:
+		m.loading = false
 		if msg.err != nil {
 			m.err = msg.err
 			return m, nil
 		}
 		m.err = nil
 		m.screen = screenList
-		return m, loadList(m.store)
+		m.loading = true
+		m.listSeq++
+		return m, loadList(m.store, m.listSeq)
 	case launchedMsg:
+		m.reveal = false
 		if msg.err != nil {
 			m.err = msg.err
 		} else {
@@ -140,9 +197,16 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case tea.KeyPressMsg:
+		if m.screen == screenEdit && m.saving {
+			return m, nil
+		}
 		return m.handleKey(msg)
 	case tea.PasteMsg:
 		if m.screen == screenEdit {
+			if m.saving {
+				return m, nil
+			}
+			msg.Content = stripControls(msg.Content)
 			return m.forwardToFocused(msg)
 		}
 		return m, nil
@@ -160,6 +224,8 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m.handleEditKey(msg)
 	case screenConfirm:
 		return m.handleConfirmKey(msg)
+	case screenDiscard:
+		return m.handleDiscardKey(msg)
 	}
 	return m, nil
 }
@@ -172,21 +238,27 @@ func (m Model) handleListKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if m.cursor > 0 {
 			m.cursor--
 		}
+		m = m.ensureOffset()
 	case key.Matches(msg, keys.Down):
-		if m.cursor < len(m.envs)-1 {
+		if m.cursor < len(m.bindings)-1 {
 			m.cursor++
 		}
+		m = m.ensureOffset()
 	case key.Matches(msg, keys.Open):
-		if len(m.envs) > 0 {
-			return m, loadEnv(m.store, m.envs[m.cursor])
+		if len(m.bindings) > 0 {
+			m.loadSeq++
+			m.loading = true
+			return m, loadBinding(m.store, m.bindings[m.cursor], m.loadSeq)
 		}
 	case key.Matches(msg, keys.New):
+		m.loadSeq++
 		m.err = nil
 		m = m.resetEdit()
 		m.screen = screenEdit
 	case key.Matches(msg, keys.Delete):
-		if len(m.envs) > 0 {
-			m.pendingDelete = m.envs[m.cursor]
+		if len(m.bindings) > 0 {
+			m.loadSeq++
+			m.pendingDelete = m.bindings[m.cursor]
 			m.screen = screenConfirm
 		}
 	}
@@ -198,19 +270,35 @@ func (m Model) View() tea.View {
 	var right string
 	switch m.screen {
 	case screenList:
-		right = plural(len(m.envs), "binding", "bindings")
+		right = plural(len(m.bindings), "binding", "bindings")
 	case screenDetail:
 		right = m.current.Name
 	case screenEdit:
 		right = "editor"
 	case screenConfirm:
 		right = "confirm"
+	case screenDiscard:
+		right = "discard"
+	}
+	if m.loading {
+		if right != "" {
+			right += " · loading…"
+		} else {
+			right = "loading…"
+		}
+	}
+	if m.saving {
+		if right != "" {
+			right += " · saving…"
+		} else {
+			right = "saving…"
+		}
 	}
 	header := headerView(m, f.width, right)
 	body := m.bodyView(f)
 	out := header + "\n" + body
 	if m.err != nil {
-		out += "\n" + errStyle.Render(" Error ") + " " + m.err.Error()
+		out += "\n" + errStyle.Render(" Error ") + " " + sanitizeDisplay(m.err.Error())
 	}
 	out += "\n" + m.footerView()
 	v := tea.NewView(indentBlock(out, f.indent))
@@ -226,6 +314,8 @@ func (m Model) bodyView(f frame) string {
 		return m.editView(f)
 	case screenConfirm:
 		return m.confirmView(f)
+	case screenDiscard:
+		return m.discardView(f)
 	default:
 		return m.listView(f)
 	}
@@ -234,7 +324,7 @@ func (m Model) bodyView(f frame) string {
 func (m Model) footerView() string {
 	switch m.screen {
 	case screenList:
-		if len(m.envs) == 0 {
+		if len(m.bindings) == 0 {
 			return keyHints("n", "stash a binding", "q", "quit")
 		}
 		return keyHints("enter", "open", "n", "stash", "d", "burn", "q", "quit")
@@ -252,22 +342,31 @@ func (m Model) listView(f frame) string {
 	if inner < 8 {
 		inner = 8
 	}
+	rows := m.listRows()
+	start := m.listOffset
+	end := min(len(m.bindings), start+rows)
+	meta := ""
+	if len(m.bindings) > rows && end > start {
+		meta = fmt.Sprintf("%d–%d of %d", start+1, end, len(m.bindings))
+	}
 	var b strings.Builder
-	if len(m.envs) == 0 {
+	if len(m.bindings) == 0 {
 		b.WriteString(emptyTitleStyle.Render("Vault is empty") + "\n")
 		b.WriteString(emptyHintStyle.Render("Press n to stash your first binding. Keys stay in your OS keyring.") + "\n")
 	} else {
-		for i, name := range m.envs {
+		for i := start; i < end; i++ {
+			name := m.bindings[i]
+			label := sanitizeDisplay(name)
 			if i == m.cursor {
-				b.WriteString(selectedStyle.Width(inner).Render("▸ " + name))
+				b.WriteString(selectedStyle.Width(inner).Render("▸ " + label))
 			} else {
-				b.WriteString(itemStyle.Width(inner).Render("  " + name))
+				b.WriteString(itemStyle.Width(inner).Render("  " + label))
 			}
 			b.WriteString("\n")
 		}
 	}
 	body := strings.TrimRight(b.String(), "\n")
-	return panel(f.width, f.height, colBorder, "Vault", "", body)
+	return panel(f.width, f.height, colBorder, "Vault", meta, body)
 }
 
 func viewText(m Model) string { return m.View().Content }
@@ -278,8 +377,13 @@ func (m Model) handleSaved(msg savedMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	m.err = nil
+	m.current = binding.Binding{}
+	m.reveal = false
+	m = m.resetEdit()
 	m.screen = screenList
-	return m, loadList(m.store)
+	m.loading = true
+	m.listSeq++
+	return m, loadList(m.store, m.listSeq)
 }
 
 func (m Model) handleConfirmKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
@@ -287,8 +391,12 @@ func (m Model) handleConfirmKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case key.Matches(msg, keys.Confirm):
 		s := m.store
 		name := m.pendingDelete
+		m.pendingDelete = ""
+		m.loading = true
 		return m, func() tea.Msg {
-			return deletedMsg{err: s.Delete(context.Background(), name)}
+			ctx, cancel := store.WithTimeout()
+			defer cancel()
+			return deletedMsg{err: s.Delete(ctx, name)}
 		}
 	case key.Matches(msg, keys.Cancel):
 		m.pendingDelete = ""
@@ -301,10 +409,22 @@ func (m Model) confirmView(f frame) string {
 	if f.width < mw {
 		mw = f.width
 	}
-	body := dangerTitle.Render("Burn \""+m.pendingDelete+"\"?") + "\n\n" +
+	body := dangerTitle.Render("Burn \""+sanitizeDisplay(m.pendingDelete)+"\"?") + "\n\n" +
 		mutedStyle.Render("This wipes the binding and its keys from the keyring. There is no undo.") + "\n\n" +
 		keyHints("y", "burn", "n", "keep")
 	modal := panelStyle(mw, 8, colDanger).Render(body)
+	return centerBlock(modal, f.width, f.height)
+}
+
+func (m Model) discardView(f frame) string {
+	mw := 46
+	if f.width < mw {
+		mw = f.width
+	}
+	body := badgeWarnStyle.Render("Discard changes?") + "\n\n" +
+		mutedStyle.Render("Your edits to this binding will be lost.") + "\n\n" +
+		keyHints("y", "discard", "n", "keep editing")
+	modal := panelStyle(mw, 8, colAccent).Render(body)
 	return centerBlock(modal, f.width, f.height)
 }
 
@@ -312,7 +432,7 @@ func centerBlock(block string, width, height int) string {
 	lines := strings.Split(block, "\n")
 	bw := 0
 	for _, l := range lines {
-		if w := lipglossWidth(l); w > bw {
+		if w := textWidth(l); w > bw {
 			bw = w
 		}
 	}

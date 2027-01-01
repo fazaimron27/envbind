@@ -1,18 +1,16 @@
 package cli
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"os"
 	"os/exec"
 	"strings"
 
+	"github.com/fazaimron27/envbind/internal/binding"
 	"github.com/fazaimron27/envbind/internal/config"
 	"github.com/fazaimron27/envbind/internal/inject"
-	"github.com/fazaimron27/envbind/internal/profile"
 	"github.com/fazaimron27/envbind/internal/shell"
 	"github.com/fazaimron27/envbind/internal/store"
 )
@@ -28,30 +26,49 @@ func spawnErr(err error, deps Deps) int {
 	return 1
 }
 
-func newFlagSet(name string, deps Deps) *flag.FlagSet {
-	fs := flag.NewFlagSet(name, flag.ContinueOnError)
-	fs.SetOutput(deps.Stderr)
-	return fs
-}
-
-func currentShell(deps Deps) string {
-	if s := deps.Config.Shell; s != "" {
-		return s
-	}
-	if s := deps.Getenv("SHELL"); s != "" {
-		return s
-	}
-	return "/bin/sh"
+func shellPath(deps Deps) string {
+	return shell.ResolvePath(deps.Config.Shell, deps.Getenv("SHELL"))
 }
 
 func resolveName(deps Deps, given string) (string, error) {
 	if given != "" {
 		return given, nil
 	}
-	if d := deps.Config.DefaultEnvironment; d != "" {
+	if d := deps.Config.DefaultBinding; d != "" {
 		return d, nil
 	}
-	return "", errors.New("no environment name given and no default_environment set (try: envbind config set default_environment NAME)")
+	return "", errors.New("no binding name given and no default_binding set (try: envbind config set default_binding NAME)")
+}
+
+func loadBinding(deps Deps, name string) (binding.Binding, int) {
+	ctx, cancel := store.WithTimeout()
+	defer cancel()
+	b, err := deps.Store.Load(ctx, name)
+	if err != nil {
+		fmt.Fprintf(deps.Stderr, "load %q: %v\n", name, err)
+		return binding.Binding{}, 1
+	}
+	return b, 0
+}
+
+func buildEnv(deps Deps, b binding.Binding) ([]string, int) {
+	env, err := inject.Build(os.Environ(), b.Keys)
+	if err != nil {
+		fmt.Fprintln(deps.Stderr, err)
+		return nil, 1
+	}
+	return env, 0
+}
+
+func runWithEnv(deps Deps, cmd *exec.Cmd, env []string) int {
+	cmd.Env = env
+	cmd.Stdin = deps.Stdin
+	cmd.Stdout = deps.Stdout
+	cmd.Stderr = deps.Stderr
+	if err := deps.Spawn(cmd); err != nil {
+		return spawnErr(err, deps)
+	}
+	return 0
 }
 
 func cmdVault(args []string, deps Deps) int {
@@ -59,7 +76,9 @@ func cmdVault(args []string, deps Deps) int {
 		fmt.Fprintln(deps.Stderr, "usage: envbind vault")
 		return 2
 	}
-	names, err := deps.Store.List(context.Background())
+	ctx, cancel := store.WithTimeout()
+	defer cancel()
+	names, err := deps.Store.List(ctx)
 	if err != nil {
 		fmt.Fprintln(deps.Stderr, err)
 		return 1
@@ -75,28 +94,39 @@ func cmdStash(args []string, deps Deps) int {
 		fmt.Fprintln(deps.Stderr, "usage: envbind stash NAME KEY=VALUE...")
 		return 2
 	}
-	ctx := context.Background()
 	name := args[0]
-	env, err := deps.Store.Load(ctx, name)
-	if err != nil {
-		if !errors.Is(err, store.ErrNotFound) {
-			fmt.Fprintln(deps.Stderr, err)
-			return 1
-		}
-		env = profile.Environment{Name: name, Vars: map[string]string{}}
+	if err := binding.ValidateName(name); err != nil {
+		fmt.Fprintln(deps.Stderr, err)
+		return 2
 	}
-	if env.Vars == nil {
-		env.Vars = map[string]string{}
-	}
+	updates := make(map[string]string, len(args)-1)
 	for _, pair := range args[1:] {
 		k, v, ok := strings.Cut(pair, "=")
 		if !ok {
 			fmt.Fprintf(deps.Stderr, "invalid assignment %q, want KEY=VALUE\n", pair)
 			return 2
 		}
-		env.Vars[k] = v
+		if err := binding.ValidateKey(k); err != nil {
+			fmt.Fprintln(deps.Stderr, err)
+			return 2
+		}
+		if err := binding.ValidateValue(v); err != nil {
+			fmt.Fprintf(deps.Stderr, "%v (key %q)\n", err, k)
+			return 2
+		}
+		updates[k] = v
 	}
-	if err := deps.Store.Save(ctx, env); err != nil {
+	ctx, cancel := store.WithTimeout()
+	defer cancel()
+	if err := deps.Store.Update(ctx, name, func(b *binding.Binding, _ bool) error {
+		if b.Keys == nil {
+			b.Keys = map[string]string{}
+		}
+		for k, v := range updates {
+			b.Keys[k] = v
+		}
+		return nil
+	}); err != nil {
 		fmt.Fprintln(deps.Stderr, err)
 		return 1
 	}
@@ -108,14 +138,23 @@ func cmdDrop(args []string, deps Deps) int {
 		fmt.Fprintln(deps.Stderr, "usage: envbind drop NAME KEY")
 		return 2
 	}
-	ctx := context.Background()
-	env, err := deps.Store.Load(ctx, args[0])
-	if err != nil {
+	if err := binding.ValidateKey(args[1]); err != nil {
 		fmt.Fprintln(deps.Stderr, err)
-		return 1
+		return 2
 	}
-	delete(env.Vars, args[1])
-	if err := deps.Store.Save(ctx, env); err != nil {
+	ctx, cancel := store.WithTimeout()
+	defer cancel()
+	err := deps.Store.Update(ctx, args[0], func(b *binding.Binding, existed bool) error {
+		if !existed {
+			return store.ErrNotFound
+		}
+		if _, ok := b.Keys[args[1]]; !ok {
+			return fmt.Errorf("key %q not found in %q", args[1], args[0])
+		}
+		delete(b.Keys, args[1])
+		return nil
+	})
+	if err != nil {
 		fmt.Fprintln(deps.Stderr, err)
 		return 1
 	}
@@ -127,7 +166,9 @@ func cmdBurn(args []string, deps Deps) int {
 		fmt.Fprintln(deps.Stderr, "usage: envbind burn NAME")
 		return 2
 	}
-	if err := deps.Store.Delete(context.Background(), args[0]); err != nil {
+	ctx, cancel := store.WithTimeout()
+	defer cancel()
+	if err := deps.Store.Delete(ctx, args[0]); err != nil {
 		fmt.Fprintln(deps.Stderr, err)
 		return 1
 	}
@@ -135,35 +176,62 @@ func cmdBurn(args []string, deps Deps) int {
 }
 
 func cmdArm(args []string, deps Deps) int {
-	fs := newFlagSet("arm", deps)
-	shellPath := fs.String("shell", "", "target shell path (default: $SHELL)")
-	if err := fs.Parse(args); err != nil {
+	var name, shellOverride string
+	parseErr := ""
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "--shell":
+			if i+1 >= len(args) {
+				parseErr = "--shell needs a path"
+				break
+			}
+			i++
+			shellOverride = args[i]
+			if shellOverride == "" {
+				parseErr = "--shell needs a path"
+			}
+		case strings.HasPrefix(a, "--shell="):
+			shellOverride = strings.TrimPrefix(a, "--shell=")
+			if shellOverride == "" {
+				parseErr = "--shell needs a path"
+			}
+		case a == "-h" || a == "--help":
+			fmt.Fprintln(deps.Stderr, "usage: envbind arm [--shell PATH] [NAME]")
+			return 2
+		case strings.HasPrefix(a, "-"):
+			parseErr = fmt.Sprintf("unknown flag %q", a)
+		default:
+			if name != "" {
+				parseErr = "too many names"
+				break
+			}
+			name = a
+		}
+		if parseErr != "" {
+			break
+		}
+	}
+	if parseErr != "" {
+		fmt.Fprintf(deps.Stderr, "%s\nusage: envbind arm [--shell PATH] [NAME]\n", parseErr)
 		return 2
 	}
-	if fs.NArg() > 1 {
-		fmt.Fprintln(deps.Stderr, "usage: envbind arm [--shell PATH] [NAME]")
-		return 2
-	}
-	name, err := resolveName(deps, fs.Arg(0))
+	resolved, err := resolveName(deps, name)
 	if err != nil {
 		fmt.Fprintln(deps.Stderr, err)
 		return 2
 	}
-	env, err := deps.Store.Load(context.Background(), name)
-	if err != nil {
-		fmt.Fprintf(deps.Stderr, "load %q: %v\n", name, err)
-		return 1
+	b, code := loadBinding(deps, resolved)
+	if code != 0 {
+		return code
 	}
-	target := *shellPath
-	if target == "" {
-		target = currentShell(deps)
-	}
+	target := shell.ResolvePath(shellOverride, shellPath(deps))
 	dialect, err := shell.Detect(target)
 	if err != nil {
 		fmt.Fprintln(deps.Stderr, err)
 		return 1
 	}
-	out, err := shell.Render(dialect, env.Vars)
+	out, err := shell.Render(dialect, b.Keys)
 	if err != nil {
 		fmt.Fprintln(deps.Stderr, err)
 		return 1
@@ -182,25 +250,21 @@ func cmdDeploy(args []string, deps Deps) int {
 		fmt.Fprintln(deps.Stderr, err)
 		return 2
 	}
-	env, err := deps.Store.Load(context.Background(), name)
+	b, code := loadBinding(deps, name)
+	if code != 0 {
+		return code
+	}
+	env, code := buildEnv(deps, b)
+	if code != 0 {
+		return code
+	}
+	target := shellPath(deps)
+	resolved, err := exec.LookPath(target)
 	if err != nil {
-		fmt.Fprintf(deps.Stderr, "load %q: %v\n", name, err)
+		fmt.Fprintf(deps.Stderr, "shell %q: %v\n", target, err)
 		return 1
 	}
-	envSlice, err := inject.Build(os.Environ(), env.Vars)
-	if err != nil {
-		fmt.Fprintln(deps.Stderr, err)
-		return 1
-	}
-	cmd := exec.Command(currentShell(deps), "-i")
-	cmd.Env = envSlice
-	cmd.Stdin = deps.Stdin
-	cmd.Stdout = deps.Stdout
-	cmd.Stderr = deps.Stderr
-	if err := deps.Spawn(cmd); err != nil {
-		return spawnErr(err, deps)
-	}
-	return 0
+	return runWithEnv(deps, exec.Command(resolved, "-i"), env)
 }
 
 func firstOrEmpty(args []string) string {
@@ -218,6 +282,10 @@ func cmdExec(args []string, deps Deps) int {
 	given := ""
 	cmdArgs := args
 	if args[0] != "--" {
+		if strings.HasPrefix(args[0], "-") {
+			fmt.Fprintln(deps.Stderr, "usage: envbind exec [NAME] -- cmd [args...]")
+			return 2
+		}
 		given = args[0]
 		cmdArgs = args[1:]
 	}
@@ -233,25 +301,15 @@ func cmdExec(args []string, deps Deps) int {
 		fmt.Fprintln(deps.Stderr, err)
 		return 2
 	}
-	env, err := deps.Store.Load(context.Background(), name)
-	if err != nil {
-		fmt.Fprintf(deps.Stderr, "load %q: %v\n", name, err)
-		return 1
+	b, code := loadBinding(deps, name)
+	if code != 0 {
+		return code
 	}
-	envSlice, err := inject.Build(os.Environ(), env.Vars)
-	if err != nil {
-		fmt.Fprintln(deps.Stderr, err)
-		return 1
+	env, code := buildEnv(deps, b)
+	if code != 0 {
+		return code
 	}
-	cmd := exec.Command(cmdArgs[0], cmdArgs[1:]...)
-	cmd.Env = envSlice
-	cmd.Stdin = deps.Stdin
-	cmd.Stdout = deps.Stdout
-	cmd.Stderr = deps.Stderr
-	if err := deps.Spawn(cmd); err != nil {
-		return spawnErr(err, deps)
-	}
-	return 0
+	return runWithEnv(deps, exec.Command(cmdArgs[0], cmdArgs[1:]...), env)
 }
 
 func cmdConfig(args []string, deps Deps) int {
@@ -266,9 +324,12 @@ func cmdConfig(args []string, deps Deps) int {
 			fmt.Fprintln(deps.Stderr, err)
 			return 1
 		}
-		fmt.Fprintf(deps.Stdout, "%s\n", path)
-		out, _ := jsonMarshalIndent(cfg)
-		fmt.Fprint(deps.Stdout, out)
+		data, err := json.MarshalIndent(cfg, "", "  ")
+		if err != nil {
+			fmt.Fprintln(deps.Stderr, err)
+			return 1
+		}
+		fmt.Fprintf(deps.Stdout, "%s\n%s\n", path, data)
 		return 0
 	case "init":
 		path, err := config.Path(deps.Getenv)
@@ -276,11 +337,7 @@ func cmdConfig(args []string, deps Deps) int {
 			fmt.Fprintln(deps.Stderr, err)
 			return 1
 		}
-		if _, err := os.Stat(path); err == nil {
-			fmt.Fprintf(deps.Stderr, "config already exists: %s\n", path)
-			return 1
-		}
-		if err := config.Save(path, config.Defaults()); err != nil {
+		if err := config.SaveExclusive(path, config.Defaults()); err != nil {
 			fmt.Fprintln(deps.Stderr, err)
 			return 1
 		}
@@ -316,28 +373,15 @@ func cmdConfig(args []string, deps Deps) int {
 			fmt.Fprintln(deps.Stderr, err)
 			return 1
 		}
-		switch args[1] {
-		case "default_environment":
-			fmt.Fprintln(deps.Stdout, cfg.DefaultEnvironment)
-		case "shell":
-			fmt.Fprintln(deps.Stdout, cfg.Shell)
-		case "keyring_service":
-			fmt.Fprintln(deps.Stdout, cfg.KeyringService)
-		default:
-			fmt.Fprintf(deps.Stderr, "unknown config key %q\n", args[1])
+		val, err := config.Field(cfg, args[1])
+		if err != nil {
+			fmt.Fprintln(deps.Stderr, err)
 			return 2
 		}
+		fmt.Fprintln(deps.Stdout, val)
 		return 0
 	default:
 		fmt.Fprintf(deps.Stderr, "unknown config command %q (use show, init, set, get)\n", sub)
 		return 2
 	}
-}
-
-func jsonMarshalIndent(v any) (string, error) {
-	b, err := json.MarshalIndent(v, "", "  ")
-	if err != nil {
-		return "", err
-	}
-	return string(b) + "\n", nil
 }

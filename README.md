@@ -33,9 +33,10 @@ The examples below assume `envbind` is on your `PATH`.
 ## Concepts
 
 - **Binding**: a named set of key/value pairs, for example `dev`.
-- **Key**: an environment variable name matching `[A-Za-z_][A-Za-z0-9_]*`.
+- **Key**: an environment variable name matching `[A-Za-z_][A-Za-z0-9_]*`, at most 128 bytes.
 - **Value**: any string without NUL, up to 8192 bytes. Quotes, spaces, `=`, and
-  newlines are allowed. Max 128 keys per binding.
+  newlines are allowed. Max 128 keys per binding. TUI fields are single-line;
+  set values with newlines from the CLI (`envbind stash NAME KEY=...`).
 - **Vault**: the OS keyring where bindings live. Service name defaults to
   `envbind`.
 
@@ -82,7 +83,8 @@ There are two ways to use a binding:
 
 8. Save with `ctrl+s`. The TUI returns to the vault list and shows `dev`. If
    validation fails, a red error line names the problem and the editor stays
-   open. Press `esc` to cancel without saving.
+   open. Press `esc` to cancel without saving; if you changed anything, a
+   "Discard changes?" modal asks `y` to discard or `n` to keep editing.
 
 9. Inspect the binding. Select it with `j`/`k` and press `enter`. The `Keys`
    panel shows key names with masked values (`••••••••`), a `● 2 keys` badge,
@@ -116,6 +118,7 @@ screen, hold `Shift` while selecting, or use your terminal's copy shortcut.
 | Detail | `enter` deploy shell, `r` peek/hide, `e` edit, `esc` back, `q` quit |
 | Edit | `tab` next field, `shift+tab` previous, `ctrl+a` add key, `ctrl+s` save, `esc` cancel |
 | Confirm | `y` burn, `n`/`esc` keep |
+| Discard changes | `y` discard, `n`/`esc` keep editing |
 
 ## Tutorial: CLI workflow
 
@@ -228,14 +231,14 @@ Optional JSON file at `$XDG_CONFIG_HOME/envbind/config.json`, defaulting to
 ```sh
 envbind config                          # show path and effective values
 envbind config init                     # write the default config.json
-envbind config set default_environment dev
-envbind config get default_environment
+envbind config set default_binding dev
+envbind config get default_binding
 ```
 
 | Key | Default | Effect |
 |---|---|---|
-| `default_environment` | `""` | Binding name used when `arm`, `deploy`, or `exec` gets no `NAME` |
-| `shell` | `""` | Shell path override; empty uses `$SHELL`, then `/bin/sh` |
+| `default_binding` | `""` | Binding name used when `arm`, `deploy`, or `exec` gets no `NAME` |
+| `shell` | `""` | Absolute shell path override; empty uses `$SHELL`, then `/bin/sh`. Relative paths are rejected. |
 | `keyring_service` | `"envbind"` | Keyring service name used to store bindings |
 
 Changing `keyring_service` points envbind at a different keyring service;
@@ -243,7 +246,7 @@ existing bindings remain under the old service. You can edit the file by hand;
 invalid JSON or invalid values make commands exit with code 1 and an error that
 names the file.
 
-With `default_environment` set:
+With `default_binding` set:
 
 ```sh
 eval "$(envbind arm)"      # Bash/Zsh
@@ -268,12 +271,17 @@ envbind --help                       # usage summary
 ```
 
 `NAME` is optional on `arm`, `deploy`, and `exec` only when
-`default_environment` is configured.
+`default_binding` is configured.
 
 ## Security model
 
-- Default backend is the OS keyring. The default configuration writes no
-  secret files to disk; the only file envbind writes is `config.json`.
+- Default backend is the OS keyring. envbind writes no secret files to disk.
+  It writes `config.json` (no secrets) and a per-service lock file under the
+  user cache directory (`~/.cache/envbind/locks/<hashed-service>.lock`, empty,
+  mode 0600) to serialize concurrent index updates; reads take a shared lock.
+  Lock waits honor the store timeout and refuse symlinks.
+- Names, keys, and revealed values are sanitized before TUI rendering, so
+  control characters from stored data cannot emit terminal escape sequences.
 - Secrets are passed to child processes through environment variables, never
   argv, so they do not show in process listings for other users.
 - Environment variables are visible to processes running as the same user via
@@ -286,6 +294,23 @@ envbind --help                       # usage summary
   binary and a safe `PATH`.
 - The keyring path is covered by mock tests; integration with a live Secret
   Service depends on your desktop session.
+
+## Accepted risks
+
+These are known, deliberately accepted for this scope:
+
+- Environment variables are readable by same-UID processes via `/proc/<pid>/environ`.
+- Revealed values remain in terminal scrollback after leaving the detail screen.
+- Keyring calls are synchronous; a hung Secret Service can block a command while
+  it holds the vault lock until the OS call returns. Lock waiting itself is
+  bounded by the store timeout (10s).
+- Binding names are stored in the keyring index as plaintext metadata.
+- Newline-containing values can only be set from the CLI; TUI fields are single-line.
+- TUI save writes the whole form (last write wins against concurrent CLI edits);
+  CLI `stash`/`drop` are atomic per key and merge concurrent edits.
+
+Review policy: deep reviews stop when only accepted risks or style nits remain.
+Blockers and should-fix findings are fixed; everything here is out of scope.
 
 ## Development
 

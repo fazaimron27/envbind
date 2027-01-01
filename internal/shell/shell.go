@@ -1,4 +1,4 @@
-// Package shell renders environment assignments as shell code for eval/source.
+// Package shell renders binding keys as shell code for eval/source.
 package shell
 
 import (
@@ -7,7 +7,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/fazaimron27/envbind/internal/profile"
+	"github.com/fazaimron27/envbind/internal/binding"
 )
 
 // Dialect is a shell family with its own export syntax and quoting rules.
@@ -32,6 +32,18 @@ func Detect(shellPath string) (Dialect, error) {
 	}
 }
 
+// ResolvePath picks the shell executable: configured path, then $SHELL, then
+// /bin/sh.
+func ResolvePath(configured, envShell string) string {
+	if s := strings.TrimSpace(configured); s != "" {
+		return s
+	}
+	if s := strings.TrimSpace(envShell); s != "" {
+		return s
+	}
+	return "/bin/sh"
+}
+
 // QuotePOSIX wraps s in single quotes, escaping embedded single quotes.
 func QuotePOSIX(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
@@ -45,22 +57,22 @@ func QuoteFish(s string) string {
 	return "'" + s + "'"
 }
 
-// Render returns shell code that exports every variable in vars, sorted by key.
-func Render(d Dialect, vars map[string]string) (string, error) {
-	if err := profile.Validate(profile.Environment{Name: "export", Vars: vars}); err != nil {
+// Render returns shell code that exports every key in keys, sorted by key.
+func Render(d Dialect, keys map[string]string) (string, error) {
+	if err := binding.Validate(binding.Binding{Name: "export", Keys: keys}); err != nil {
 		return "", err
 	}
-	keys := make([]string, 0, len(vars))
-	for k := range vars {
-		keys = append(keys, k)
+	sorted := make([]string, 0, len(keys))
+	for k := range keys {
+		sorted = append(sorted, k)
 	}
-	slices.Sort(keys)
+	slices.Sort(sorted)
 	var b strings.Builder
-	for _, k := range keys {
+	for _, k := range sorted {
 		if d == Fish {
-			fmt.Fprintf(&b, "set -gx %s %s\n", k, QuoteFish(vars[k]))
+			fmt.Fprintf(&b, "set -gx %s %s\n", k, QuoteFish(keys[k]))
 		} else {
-			fmt.Fprintf(&b, "export %s=%s\n", k, QuotePOSIX(vars[k]))
+			fmt.Fprintf(&b, "export %s=%s\n", k, QuotePOSIX(keys[k]))
 		}
 	}
 	return b.String(), nil

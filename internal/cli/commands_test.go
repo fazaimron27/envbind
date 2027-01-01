@@ -41,8 +41,8 @@ func TestRunEnvUnset(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := env.Vars["A"]; ok || env.Vars["B"] != "2" {
-		t.Fatalf("vars = %v", env.Vars)
+	if _, ok := env.Keys["A"]; ok || env.Keys["B"] != "2" {
+		t.Fatalf("vars = %v", env.Keys)
 	}
 }
 
@@ -99,7 +99,7 @@ func TestRunMissingProfile(t *testing.T) {
 		t.Fatalf("code = %d, want 1", code)
 	}
 	if called {
-		t.Fatal("spawn called for missing profile")
+		t.Fatal("spawn called for missing binding")
 	}
 	if !strings.Contains(stderr.String(), "not found") {
 		t.Fatalf("stderr = %q", stderr.String())
@@ -200,9 +200,9 @@ func TestExportUnknownShell(t *testing.T) {
 	}
 }
 
-func TestDefaultEnvironmentUsedWhenNameOmitted(t *testing.T) {
+func TestDefaultBindingUsedWhenNameOmitted(t *testing.T) {
 	deps, stdout, stderr := testDeps()
-	deps.Config.DefaultEnvironment = "dev"
+	deps.Config.DefaultBinding = "dev"
 	if code := Run([]string{"stash", "dev", "A=1"}, deps); code != 0 {
 		t.Fatalf("stash failed: %s", stderr.String())
 	}
@@ -241,15 +241,15 @@ func TestConfigSetGetShowInit(t *testing.T) {
 		}
 		return ""
 	}
-	if code := Run([]string{"config", "set", "default_environment", "dev"}, deps); code != 0 {
+	if code := Run([]string{"config", "set", "default_binding", "dev"}, deps); code != 0 {
 		t.Fatalf("set code = %d stderr = %q", code, stderr.String())
 	}
 	stdout.Reset()
-	if code := Run([]string{"config", "get", "default_environment"}, deps); code != 0 || strings.TrimSpace(stdout.String()) != "dev" {
+	if code := Run([]string{"config", "get", "default_binding"}, deps); code != 0 || strings.TrimSpace(stdout.String()) != "dev" {
 		t.Fatalf("get code = %d out = %q", code, stdout.String())
 	}
 	stdout.Reset()
-	if code := Run([]string{"config", "show"}, deps); code != 0 || !strings.Contains(stdout.String(), `"default_environment": "dev"`) {
+	if code := Run([]string{"config", "show"}, deps); code != 0 || !strings.Contains(stdout.String(), `"default_binding": "dev"`) {
 		t.Fatalf("show code = %d out = %q", code, stdout.String())
 	}
 	if code := Run([]string{"config", "init"}, deps); code != 1 {
@@ -278,5 +278,76 @@ func TestConfigInitWritesDefaults(t *testing.T) {
 	stdout.Reset()
 	if code := Run([]string{"config", "get", "keyring_service"}, deps); code != 0 || strings.TrimSpace(stdout.String()) != "envbind" {
 		t.Fatalf("keyring_service = %q", stdout.String())
+	}
+}
+
+func TestDropMissingKeyFails(t *testing.T) {
+	deps, _, stderr := testDeps()
+	_ = Run([]string{"stash", "dev", "A=1"}, deps)
+	if code := Run([]string{"drop", "dev", "B"}, deps); code != 1 {
+		t.Fatalf("code = %d, want 1", code)
+	}
+	if !strings.Contains(stderr.String(), `key "B" not found in "dev"`) {
+		t.Fatalf("stderr = %q", stderr.String())
+	}
+	b, _ := deps.Store.Load(t.Context(), "dev")
+	if b.Keys["A"] != "1" {
+		t.Fatalf("binding changed: %+v", b)
+	}
+}
+
+func TestStashRejectsInvalidKeyEagerly(t *testing.T) {
+	deps, _, stderr := testDeps()
+	if code := Run([]string{"stash", "dev", "bad-key=x"}, deps); code != 2 {
+		t.Fatalf("code = %d, want 2", code)
+	}
+	if !strings.Contains(stderr.String(), "invalid key name") {
+		t.Fatalf("stderr = %q", stderr.String())
+	}
+	if names, _ := deps.Store.List(t.Context()); len(names) != 0 {
+		t.Fatalf("store not empty: %v", names)
+	}
+}
+
+func TestArmAcceptsShellFlagAfterName(t *testing.T) {
+	deps, stdout, stderr := testDeps()
+	_ = Run([]string{"stash", "dev", "A=1"}, deps)
+	if code := Run([]string{"arm", "dev", "--shell", "/usr/bin/fish"}, deps); code != 0 {
+		t.Fatalf("arm code = %d stderr = %q", code, stderr.String())
+	}
+	if stdout.String() != "set -gx A '1'\n" {
+		t.Fatalf("stdout = %q", stdout.String())
+	}
+}
+
+func TestDropRejectsInvalidKeyName(t *testing.T) {
+	deps, _, stderr := testDeps()
+	_ = Run([]string{"stash", "dev", "A=1"}, deps)
+	if code := Run([]string{"drop", "dev", "bad-key"}, deps); code != 2 {
+		t.Fatalf("code = %d, want 2", code)
+	}
+	if !strings.Contains(stderr.String(), "invalid key name") {
+		t.Fatalf("stderr = %q", stderr.String())
+	}
+}
+
+func TestArmRejectsEmptyShellFlag(t *testing.T) {
+	deps, _, stderr := testDeps()
+	_ = Run([]string{"stash", "dev", "A=1"}, deps)
+	if code := Run([]string{"arm", "dev", "--shell="}, deps); code != 2 {
+		t.Fatalf("code = %d, want 2", code)
+	}
+	if !strings.Contains(stderr.String(), "--shell needs a path") {
+		t.Fatalf("stderr = %q", stderr.String())
+	}
+}
+
+func TestExecRejectsFlagLikeName(t *testing.T) {
+	deps, _, stderr := testDeps()
+	if code := Run([]string{"exec", "-x", "true"}, deps); code != 2 {
+		t.Fatalf("code = %d, want 2", code)
+	}
+	if !strings.Contains(stderr.String(), "usage: envbind exec") {
+		t.Fatalf("stderr = %q", stderr.String())
 	}
 }

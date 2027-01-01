@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/fazaimron27/envbind/internal/profile"
+	"github.com/fazaimron27/envbind/internal/binding"
 )
 
 func TestDetect(t *testing.T) {
@@ -56,8 +56,8 @@ func TestRenderFormats(t *testing.T) {
 
 func TestRenderRejectsInvalidKey(t *testing.T) {
 	_, err := Render(POSIX, map[string]string{"bad-key": "v"})
-	if !errors.Is(err, profile.ErrInvalidVar) {
-		t.Fatalf("err = %v, want ErrInvalidVar", err)
+	if !errors.Is(err, binding.ErrInvalidKey) {
+		t.Fatalf("err = %v, want ErrInvalidKey", err)
 	}
 }
 
@@ -97,4 +97,47 @@ func TestFishSourceRoundTrip(t *testing.T) {
 	if string(got) != `hello 'world'|back\slash` {
 		t.Fatalf("got %q", got)
 	}
+}
+
+func FuzzQuotePOSIX(f *testing.F) {
+	f.Add("plain")
+	f.Add("it's a 'test'")
+	f.Add("line1\nline2")
+	f.Add(`back\slash`)
+	f.Fuzz(func(t *testing.T, s string) {
+		q := QuotePOSIX(s)
+		if len(q) < 2 || q[0] != '\'' || q[len(q)-1] != '\'' {
+			t.Fatalf("not single quoted: %q", q)
+		}
+		inner := q[1 : len(q)-1]
+		for _, part := range strings.Split(inner, `'\''`) {
+			if strings.Contains(part, "'") {
+				t.Fatalf("unescaped quote in %q", q)
+			}
+		}
+	})
+}
+
+func FuzzQuoteFish(f *testing.F) {
+	f.Add("plain")
+	f.Add("it's a 'test'")
+	f.Add(`back\slash`)
+	f.Fuzz(func(t *testing.T, s string) {
+		q := QuoteFish(s)
+		if len(q) < 2 || q[0] != '\'' || q[len(q)-1] != '\'' {
+			t.Fatalf("not single quoted: %q", q)
+		}
+		inner := q[1 : len(q)-1]
+		for i := 0; i < len(inner); i++ {
+			switch inner[i] {
+			case '\'':
+				t.Fatalf("unescaped quote in %q", q)
+			case '\\':
+				if i+1 >= len(inner) || (inner[i+1] != '\\' && inner[i+1] != '\'') {
+					t.Fatalf("bad escape in %q", q)
+				}
+				i++
+			}
+		}
+	})
 }

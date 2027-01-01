@@ -6,7 +6,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/fazaimron27/envbind/internal/profile"
+	"github.com/fazaimron27/envbind/internal/binding"
 	"github.com/zalando/go-keyring"
 )
 
@@ -19,7 +19,7 @@ func TestKeyringCRUD(t *testing.T) {
 	if list, err := k.List(ctx); err != nil || len(list) != 0 {
 		t.Fatalf("empty list = %v, %v", list, err)
 	}
-	env := profile.Environment{Name: "prod", Vars: map[string]string{"TOKEN": "t"}}
+	env := binding.Binding{Name: "prod", Keys: map[string]string{"TOKEN": "t"}}
 	if err := k.Save(ctx, env); err != nil {
 		t.Fatal(err)
 	}
@@ -28,14 +28,14 @@ func TestKeyringCRUD(t *testing.T) {
 		t.Fatalf("load = %+v, %v", got, err)
 	}
 	// overwrite keeps single index entry
-	env.Vars["TOKEN"] = "t2"
+	env.Keys["TOKEN"] = "t2"
 	if err := k.Save(ctx, env); err != nil {
 		t.Fatal(err)
 	}
 	if list, _ := k.List(ctx); !reflect.DeepEqual(list, []string{"prod"}) {
 		t.Fatalf("list = %v", list)
 	}
-	if got, _ := k.Load(ctx, "prod"); got.Vars["TOKEN"] != "t2" {
+	if got, _ := k.Load(ctx, "prod"); got.Keys["TOKEN"] != "t2" {
 		t.Fatalf("overwrite failed: %+v", got)
 	}
 	if err := k.Delete(ctx, "prod"); err != nil {

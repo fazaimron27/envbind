@@ -7,7 +7,7 @@ import (
 
 	"charm.land/bubbletea/v2"
 
-	"github.com/fazaimron27/envbind/internal/profile"
+	"github.com/fazaimron27/envbind/internal/binding"
 	"github.com/fazaimron27/envbind/internal/store"
 )
 
@@ -16,7 +16,7 @@ func TestLaunchCmdInjectsEnv(t *testing.T) {
 	if _, err := os.Stat(shell); err != nil {
 		t.Skip("no /bin/sh")
 	}
-	cmd, err := launchCmd(shell, profile.Environment{Name: "dev", Vars: map[string]string{"TOKEN": "x"}})
+	cmd, err := launchCmd(shell, binding.Binding{Name: "dev", Keys: map[string]string{"TOKEN": "x"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,7 +37,7 @@ func TestLaunchCmdFish(t *testing.T) {
 	if _, err := os.Stat("/usr/bin/fish"); err != nil {
 		t.Skip("no fish")
 	}
-	cmd, err := launchCmd("/usr/bin/fish", profile.Environment{Name: "dev", Vars: map[string]string{"TOKEN": "y"}})
+	cmd, err := launchCmd("/usr/bin/fish", binding.Binding{Name: "dev", Keys: map[string]string{"TOKEN": "y"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,7 +47,7 @@ func TestLaunchCmdFish(t *testing.T) {
 }
 
 func TestLaunchCmdInvalidShell(t *testing.T) {
-	if _, err := launchCmd("/nonexistent/shell", profile.Environment{Name: "dev"}); err == nil {
+	if _, err := launchCmd("/nonexistent/shell", binding.Binding{Name: "dev"}); err == nil {
 		t.Fatal("want error for missing shell")
 	}
 }
@@ -55,7 +55,7 @@ func TestLaunchCmdInvalidShell(t *testing.T) {
 func TestDetailEnterLaunches(t *testing.T) {
 	m := New(store.NewMemory())
 	m.screen = screenDetail
-	m.current = profile.Environment{Name: "dev", Vars: map[string]string{"A": "1"}}
+	m.current = binding.Binding{Name: "dev", Keys: map[string]string{"A": "1"}}
 	_, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	if cmd == nil {
 		t.Fatal("enter returned nil cmd, want ExecProcess cmd")
@@ -68,9 +68,12 @@ func TestDeployUsesConfiguredShell(t *testing.T) {
 	}
 	m := NewWithShell(store.NewMemory(), "/usr/bin/fish")
 	m.screen = screenDetail
-	m.current = profile.Environment{Name: "dev", Vars: map[string]string{"A": "1"}}
+	m.current = binding.Binding{Name: "dev", Keys: map[string]string{"A": "1"}}
 	_, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	if cmd == nil {
 		t.Fatal("enter returned nil cmd")
+	}
+	if got := m.resolvedShell(); got != "/usr/bin/fish" {
+		t.Fatalf("resolved shell = %q, want /usr/bin/fish", got)
 	}
 }

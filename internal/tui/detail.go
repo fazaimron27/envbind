@@ -7,9 +7,11 @@ import (
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+
+	"github.com/fazaimron27/envbind/internal/binding"
 )
 
-func lipglossWidth(s string) int { return lipgloss.Width(s) }
+func textWidth(s string) int { return lipgloss.Width(s) }
 
 const mask = "••••••••"
 
@@ -19,21 +21,22 @@ func (m Model) detailView(f frame) string {
 	if inner < 8 {
 		inner = 8
 	}
-	keysList := make([]string, 0, len(m.current.Vars))
-	for k := range m.current.Vars {
+	keysList := make([]string, 0, len(m.current.Keys))
+	for k := range m.current.Keys {
 		keysList = append(keysList, k)
 	}
 	slices.Sort(keysList)
 
-	name := panelTitleStyle.Render(m.current.Name)
-	badge := badgeStyle.Render("● " + plural(len(keysList), "key", "keys"))
+	badgeText := "● " + plural(len(keysList), "key", "keys")
+	badge := badgeStyle.Render(badgeText)
+	name := panelTitleStyle.Render(truncateText(sanitizeDisplay(m.current.Name), inner-textWidth(badgeText)-1))
 	state := badgeStyle.Render("veiled")
 	border := colBorder
 	if m.reveal {
 		state = badgeWarnStyle.Render("● exposed")
 		border = colAccent
 	}
-	gap := inner - lipglossWidth(name) - lipglossWidth(badge)
+	gap := inner - textWidth(name) - textWidth(badge)
 	if gap < 1 {
 		gap = 1
 	}
@@ -49,14 +52,18 @@ func (m Model) detailView(f frame) string {
 				keyW = len(k)
 			}
 		}
+		avail := inner - keyW - 3
+		if avail < 4 {
+			avail = 4
+		}
 		for i, k := range keysList {
 			v := mask
 			vs := valueMasked
 			if m.reveal {
-				v = m.current.Vars[k]
+				v = truncateText(sanitizeDisplay(m.current.Keys[k]), avail)
 				vs = valueRevealed
 			}
-			row := labelStyle.Render(padRight(k, keyW)) + mutedStyle.Render(" = ") + vs.Render(v)
+			row := labelStyle.Render(padRight(sanitizeDisplay(k), keyW)) + mutedStyle.Render(" = ") + vs.Render(v)
 			body.WriteString(row)
 			if i < len(keysList)-1 {
 				body.WriteString("\n")
@@ -68,10 +75,10 @@ func (m Model) detailView(f frame) string {
 }
 
 func padRight(s string, width int) string {
-	if lipglossWidth(s) >= width {
+	if textWidth(s) >= width {
 		return s
 	}
-	return s + strings.Repeat(" ", width-lipglossWidth(s))
+	return s + strings.Repeat(" ", width-textWidth(s))
 }
 
 func (m Model) handleDetailKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
@@ -79,6 +86,8 @@ func (m Model) handleDetailKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case key.Matches(msg, keys.Back):
 		m.screen = screenList
 		m.reveal = false
+		m.err = nil
+		m.current = binding.Binding{}
 	case key.Matches(msg, keys.Reveal):
 		m.reveal = !m.reveal
 	case key.Matches(msg, keys.Edit):
