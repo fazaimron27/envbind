@@ -1,272 +1,225 @@
 # envbind
 
-Credential environment manager for shells. Store named bindings (sets of
-`KEY=VALUE` pairs) in your OS keyring, then inject them into a shell or a
-single command. `envbind` never edits shell rc files, `/etc`, or runs a daemon.
+Keep your API keys, database URLs, and other secrets in your computer's secure
+keyring, then load them into a shell or command when you need them.
 
-## Requirements
+No more secrets pasted into `.env` files, shell profiles, or shell history.
+envbind uses the keyring your system already has (Keychain on macOS, Secret
+Service on Linux), so there is no database to run and no daemon to manage.
 
-- Go 1.26 to build
-- Linux: a running Secret Service (gnome-keyring, KWallet, or KeePassXC) with an
-  unlocked collection
-- macOS: Keychain (default)
+## What you can do with it
+
+- Save a group of related secrets under a name, like `dev` or `staging`.
+- Open a terminal that already has those secrets available.
+- Run a single command with those secrets, then forget them.
+- Load those secrets into the shell you are already using.
+- Load them automatically when you `cd` into a project with
+  [direnv](#load-secrets-automatically-when-you-enter-a-folder-direnv).
+
+A group of secrets is called a **binding**. For example, the `dev` binding
+might contain:
+
+```
+API_KEY = abc123
+DATABASE_URL = postgres://localhost/app
+```
+
+## Before you start
+
+- **Linux:** you need a keyring service running and unlocked, such as
+  gnome-keyring, KWallet, or KeePassXC. This is usually already set up on a
+  desktop.
+- **macOS:** Keychain, which is built in.
+- To check that envbind can reach your keyring:
+
+  ```sh
+  envbind vault
+  ```
+
+  You should see either nothing (no bindings yet) or a list of names. If you
+  see an error, your keyring is locked or unavailable.
 
 ## Install
 
-Download a release binary for v0.0.1 (Linux/macOS, amd64/arm64) from
-[GitHub Releases](https://github.com/fazaimron27/envbind/releases/tag/v0.0.1):
+### Download a release
+
+Download the archive for your system from the
+[v0.0.1 release page](https://github.com/fazaimron27/envbind/releases/tag/v0.0.1)
+(Linux or macOS, Intel or Apple Silicon/ARM).
+
+Example for Linux on a standard Intel/AMD computer:
 
 ```sh
 curl -LO https://github.com/fazaimron27/envbind/releases/download/v0.0.1/envbind_0.0.1_linux_amd64.tar.gz
 curl -LO https://github.com/fazaimron27/envbind/releases/download/v0.0.1/checksums.txt
 sha256sum -c checksums.txt --ignore-missing
 tar -xzf envbind_0.0.1_linux_amd64.tar.gz envbind
-install -Dm755 ./envbind ~/.local/bin/envbind   # optional: put it on PATH
+install -Dm755 ./envbind ~/.local/bin/envbind
 envbind --version
 ```
 
-Replace `linux_amd64` with `linux_arm64`, `darwin_amd64`, or `darwin_arm64` as needed.
+Use `linux_arm64`, `darwin_amd64`, or `darwin_arm64` for other systems.
+`~/.local/bin` must be on your `PATH` for the last command to work anywhere.
 
-Build from source:
+### Build it yourself
+
+Needs Go 1.26 or newer.
 
 ```sh
 git clone git@github.com:fazaimron27/envbind.git
 cd envbind
 go build -o envbind ./cmd/envbind
-install -Dm755 ./envbind ~/.local/bin/envbind   # optional: put it on PATH
+install -Dm755 ./envbind ~/.local/bin/envbind
 ```
 
-Or with `go install`:
+Or install directly with Go:
 
 ```sh
 go install github.com/fazaimron27/envbind/cmd/envbind@v0.0.1
 ```
 
-The examples below assume `envbind` is on your `PATH`. See
-[CHANGELOG.md](CHANGELOG.md) for release notes.
+See [CHANGELOG.md](CHANGELOG.md) for what changed in each release.
 
-## Concepts
+## First steps
 
-- **Binding**: a named set of key/value pairs, for example `dev`.
-- **Key**: an environment variable name matching `[A-Za-z_][A-Za-z0-9_]*`, at most 128 bytes.
-- **Value**: any string without NUL, up to 8192 bytes. Quotes, spaces, `=`, and
-  newlines are allowed. Max 128 keys per binding. TUI fields are single-line;
-  set values with newlines from the CLI (`envbind stash NAME KEY=...`).
-- **Vault**: the OS keyring where bindings live. Service name defaults to
-  `envbind`.
+Start with the text user interface (TUI). It needs no memorized commands.
 
-There are two ways to use a binding:
+### Create your first binding
 
-- **Current shell** (`arm`): prints shell code for `eval` (Bash/Zsh) or
-  `source` (Fish). Keys are added to the shell you are already using.
-- **New process** (`deploy`, `exec`, or TUI `enter`): starts a shell or command
-  with the keys injected. The keys disappear when that process exits.
+1. Run `envbind`.
+2. Press `n` to create a new binding. Type a name, for example `dev`.
+3. Press `ctrl+a` to add a key. Type `API_KEY`, press `tab`, then type its
+   value. The value is hidden as you type.
+4. Press `ctrl+a` again to add more keys, such as `DATABASE_URL`.
+5. Press `ctrl+s` to save. Your binding appears in the vault list.
 
-## Tutorial: manage bindings in the TUI
+### Use it
 
-1. Check that the keyring works:
+- Select `dev` in the list and press `enter` to see its keys. Values are
+  hidden (`veiled`). Press `r` to show them (`exposed`), and `r` again to hide
+  them.
+- Press `enter` on the detail screen to open a new terminal that already has
+  these secrets. Close that terminal (`exit`) and they are gone.
+- Press `e` to edit, `d` to delete (`burn`), and `q` to quit.
 
-   ```sh
-   envbind vault
-   ```
+Nothing is written to your shell profile. Your secrets stay in the system
+keyring.
 
-   Expected: exit code 0 and an empty list, or existing binding names. If it
-   errors, the Secret Service daemon is missing or locked.
-
-2. Open the TUI:
-
-   ```sh
-   envbind
-   ```
-
-   The header shows `◆ envbind` and the number of bindings. The list panel is
-   titled `Vault`. An empty vault shows "Vault is empty" with a hint.
-
-3. Create a binding. Press `n`. The editor opens with the title
-   `New binding` and the cursor in the `Name` field. Type `dev`.
-
-4. Add a key. Press `ctrl+a`. A numbered row appears with the key field
-   focused. Type `API_KEY`.
-
-5. Press `tab` to move to the value field. Type `secret-value`. The value is
-   masked while you type.
-
-6. Repeat steps 4 and 5 for more keys, for example `DB_URL` set to
-   `postgres://localhost/app`.
-
-7. Move between fields with `tab` and `shift+tab`. Fix typos by navigating back.
-
-8. Save with `ctrl+s`. The TUI returns to the vault list and shows `dev`. If
-   validation fails, a red error line names the problem and the editor stays
-   open. Press `esc` to cancel without saving; if you changed anything, a
-   "Discard changes?" modal asks `y` to discard or `n` to keep editing.
-
-9. Inspect the binding. Select it with `j`/`k` and press `enter`. The `Keys`
-   panel shows key names with masked values (`••••••••`), a `● 2 keys` badge,
-   and the state `veiled`.
-
-10. Peek at values. Press `r`. Values become visible, the state changes to
-    `exposed`, and the panel border turns amber. Press `r` again to hide them.
-    Pressing `esc` resets reveal.
-
-11. Edit. From the detail screen press `e`. Navigate with `tab`, change fields,
-    add rows with `ctrl+a`, save with `ctrl+s`.
-
-12. Delete one key. Edit the binding, clear the key and value fields of that
-    row, and save. Empty rows are skipped.
-
-13. Delete a whole binding. From the vault list select it and press `d`. A
-    danger-bordered modal asks `Burn "dev"?`. Press `y` to delete it, or `n`
-    or `esc` to keep it. Deletion cannot be undone.
-
-14. Quit with `q` or `ctrl+c`. The terminal is restored.
-
-Pasting: bracketed paste works in the editor. Paste into a single field at a
-time (name, key, or value). If mouse drag-select is swallowed by the alternate
-screen, hold `Shift` while selecting, or use your terminal's copy shortcut.
-
-### TUI key reference
-
-| Screen | Keys |
-|---|---|
-| Vault list | `j`/`k` or arrows move, `enter` open, `n` stash (new), `d` burn (delete), `q` quit |
-| Detail | `enter` deploy shell, `r` peek/hide, `e` edit, `esc` back, `q` quit |
-| Edit | `tab` next field, `shift+tab` previous, `ctrl+a` add key, `ctrl+s` save, `esc` cancel |
-| Confirm | `y` burn, `n`/`esc` keep |
-| Discard changes | `y` discard, `n`/`esc` keep editing |
-
-## Tutorial: CLI workflow
-
-1. Store a binding:
-
-   ```sh
-   envbind stash dev API_KEY=secret-value DB_URL=postgres://localhost/app
-   ```
-
-   `stash` creates the binding or overwrites existing keys. The binding name
-   must match `[A-Za-z0-9][A-Za-z0-9._-]{0,63}`.
-
-2. List bindings:
-
-   ```sh
-   envbind vault
-   ```
-
-3. Remove one key:
-
-   ```sh
-   envbind drop dev API_KEY
-   ```
-
-4. Delete a binding:
-
-   ```sh
-   envbind burn dev
-   ```
-
-5. Run one command with the binding injected:
-
-   ```sh
-   envbind exec dev -- printenv API_KEY
-   ```
-
-   Expected: `secret-value`. The command's exit code is propagated.
-
-6. Open a child shell carrying the binding:
-
-   ```sh
-   envbind deploy dev
-   ```
-
-   Inside the shell, `echo $API_KEY` prints the value. When you `exit`, the
-   variables are gone.
-
-## Tutorial: bind keys in your current shell
-
-1. Bash and Zsh:
-
-   ```sh
-   eval "$(envbind arm dev)"
-   ```
-
-2. Fish:
-
-   ```fish
-   envbind arm dev | source
-   ```
-
-   Fish has no `eval "$(...)"` form; `source` reads the command output.
-
-3. Verify:
-
-   ```sh
-   echo $API_KEY
-   ```
-
-   Expected: the stored value. `envbind` detects the shell from `$SHELL`.
-   Override it with `--shell`:
-
-   ```sh
-   eval "$(envbind arm --shell /usr/bin/zsh dev)"
-   ```
-
-   POSIX shells receive `export KEY='value'`; Fish receives
-   `set -gx KEY 'value'`. Values are single-quoted and escaped, including
-   single quotes, backslashes, and newlines.
-
-4. Switching bindings: `arm` only adds or overwrites variables. Keys that
-   exist in the shell but are absent from the new binding stay set. Unset them
-   yourself with `unset KEY` (Bash/Zsh) or `set -e KEY` (Fish), or start a
-   fresh shell.
-
-5. Startup use: do not auto-load production secrets in your rc file. If you
-   load a low-risk binding at startup, guard failures:
-
-   ```sh
-   # Bash/Zsh rc
-   if _envbind_out=$(envbind arm dev); then
-     eval "$_envbind_out"
-   fi
-   unset _envbind_out
-   ```
-
-   ```fish
-   # fish config.fish
-   set -l _envbind_out (envbind arm dev 2>/dev/null)
-   and eval $_envbind_out
-   ```
-
-   Never use `eval $(...)` without quotes; word splitting breaks quoted values.
-
-## direnv integration
-
-direnv runs `.envrc` files in Bash and reloads the environment diff when you
-enter or leave a directory. Use the `direnv` helper, which always prints POSIX
-`export` syntax and ignores `config.shell` / `$SHELL`:
+### Try it with the command line
 
 ```sh
-# project/.envrc
+# Save a binding
+envbind stash dev API_KEY=secret-value DATABASE_URL=postgres://localhost/app
+
+# See what you have
+envbind vault
+
+# Run one command with those secrets
+envbind exec dev -- printenv API_KEY
+
+# Open a shell with those secrets
+envbind deploy dev
+```
+
+`deploy` and `exec` are temporary: when the shell or command ends, the secrets
+are gone from that process.
+
+## Three ways to load secrets
+
+### 1. Open a separate shell or run one command
+
+Nothing to set up. Your existing terminal stays untouched.
+
+```sh
+envbind deploy dev                 # opens a new shell with dev's keys
+envbind exec dev -- make test      # runs one command with dev's keys
+```
+
+Use this when you do not want secrets in the shell you are working in.
+
+### 2. Load into the shell you are already using
+
+**Bash or Zsh:**
+
+```sh
+eval "$(envbind arm dev)"
+```
+
+**Fish:**
+
+```fish
+envbind arm dev | source
+```
+
+Then `echo $API_KEY` shows the value. Fish has no `eval "$(...)"` form, so it
+uses `source`.
+
+Notes:
+
+- `arm` adds or replaces keys. If you switch from `dev` to `prod`, keys that
+  only exist in `dev` stay in the shell until you close it, run `unset KEY`
+  (Bash/Zsh), or `set -e KEY` (Fish). Starting a fresh shell or using direnv
+  avoids this.
+- `arm` reads the shell path from your envbind config's `shell` setting first,
+  then `$SHELL`, then `/bin/sh`. To force one, use
+  `envbind arm --shell /usr/bin/bash dev`.
+- Loading secrets in your shell startup file means every program you start
+  sees them. Keep that to low-risk development bindings. If you do it, check
+  for errors first:
+
+  ```sh
+  # Bash/Zsh profile
+  if _envbind_out=$(envbind arm dev); then
+    eval "$_envbind_out"
+  fi
+  unset _envbind_out
+  ```
+
+  ```fish
+  # fish config.fish
+  set -l _envbind_out (envbind arm dev 2>/dev/null)
+  and eval $_envbind_out
+  ```
+
+  Always quote the command substitution (`eval "$(...)"`). Without quotes,
+  values with spaces or quotes break.
+
+### 3. Load secrets automatically when you enter a folder (direnv)
+
+[direnv](https://direnv.net/) runs a `.envrc` file when you `cd` into a folder
+and restores your previous environment when you leave. envbind works with
+direnv through a dedicated helper:
+
+```sh
+# Put this in your project's .envrc
 eval "$(envbind direnv dev)"
 ```
 
-Then allow the file once:
+Then allow it once:
 
 ```sh
 direnv allow
 ```
 
-Entering the directory binds `dev` keys; leaving removes them (direnv restores
-the previous environment). `NAME` can be omitted when `default_binding` is set.
+Now entering the folder loads `dev`'s keys, and leaving unloads them cleanly.
+
+Why this is useful:
+
+- No manual `eval` each time.
+- Secrets stay in the keyring; `.envrc` only contains the binding name.
+- Works in Bash, Zsh, and Fish, because direnv handles the shell details.
+- No leftover keys when you move to another folder.
 
 Notes:
-- Do not put production bindings in `.envrc`; direnv loads them automatically
-  on `cd` without a prompt. Use low-risk dev bindings.
-- `envbind direnv` ignores your configured shell on purpose: direnv evaluates
-  `.envrc` with Bash even when your interactive shell is Fish.
-- The keyring must be unlocked when direnv runs. On headless/SSH sessions with
-  no Secret Service, `direnv allow` or `cd` fails; check with `envbind vault`.
-- `.envrc` contains only the binding name, not secret values.
-- Optional `direnvrc` shortcut (`~/.config/direnv/direnvrc`):
+
+- **Do not put production or high-risk bindings in `.envrc`.** direnv loads
+  them automatically on `cd` without asking.
+- Your keyring must be unlocked when direnv runs. SSH or headless sessions
+  without a keyring service will fail. Check with `envbind vault`.
+- `envbind direnv` always uses Bash-style output because direnv evaluates
+  `.envrc` with Bash. It ignores your configured shell on purpose.
+- Optional shortcut: add this to `~/.config/direnv/direnvrc` and use
+  `use envbind dev` in `.envrc`:
 
   ```sh
   use_envbind() {
@@ -280,100 +233,161 @@ Notes:
   ```
 
   Then `.envrc` can say `use envbind dev`.
-- Debug with `direnv status` or `direnv reload` after changing `.envrc`.
 
-## Configuration
+If something goes wrong, run `direnv status` or `direnv reload`.
 
-Optional JSON file at `$XDG_CONFIG_HOME/envbind/config.json`, defaulting to
-`~/.config/envbind/config.json`. Set `ENVBIND_CONFIG` to use another path.
+## TUI guide
+
+Press `n` to create, `enter` to open, `e` to edit, `d` to delete, `q` to quit.
+Use `j`/`k` or the arrow keys to move.
+
+| Where | Keys |
+|---|---|
+| Vault list | `j`/`k` or arrows move, `enter` open, `n` new, `d` delete, `q` quit |
+| Binding detail | `enter` open shell, `r` show/hide values, `e` edit, `esc` back, `q` quit |
+| Editor | `tab` next field, `shift+tab` previous, `ctrl+a` add a key, `ctrl+s` save, `esc` cancel |
+| Delete prompt | `y` delete, `n` or `esc` keep |
+| Discard prompt | `y` throw away changes, `n` or `esc` keep editing |
+
+Other things to know:
+
+- Anything is only saved when you press `ctrl+s`.
+- To remove a single key, edit the binding and clear that key's row. Empty rows
+  are skipped when saving.
+- You can paste into a field with your terminal's paste shortcut. Pasted text
+  goes into one field at a time.
+- If selecting text with the mouse does not work, hold `Shift` while selecting
+  or use your terminal's copy shortcut.
+- Header shows `loading…` or `saving…` while talking to the keyring.
+
+## Command reference
+
+| Command | What it does |
+|---|---|
+| `envbind` | Open the TUI |
+| `envbind vault` | List saved bindings |
+| `envbind stash NAME KEY=VALUE...` | Add or replace keys on a binding |
+| `envbind drop NAME KEY` | Remove one key from a binding |
+| `envbind burn NAME` | Delete a whole binding |
+| `envbind deploy [NAME]` | Open a new shell with the binding |
+| `envbind exec [NAME] -- cmd [args...]` | Run one command with the binding |
+| `envbind arm [--shell PATH] [NAME]` | Print shell code for your current shell |
+| `envbind direnv [NAME]` | Print shell code for a direnv `.envrc` |
+| `envbind config [show\|init\|set\|get]` | Show or change default settings |
+| `envbind --version` | Print the version |
+| `envbind --help` | Show help |
+
+`NAME` can be left out of `deploy`, `exec`, `arm`, and `direnv` after you set
+`default_binding` in the config.
+
+## Settings
+
+Settings are optional. envbind works without any config file.
+
+By default the config file is `~/.config/envbind/config.json` (respects
+`$XDG_CONFIG_HOME`). You can point somewhere else with the `ENVBIND_CONFIG`
+environment variable.
 
 ```sh
-envbind config                          # show path and effective values
-envbind config init                     # write the default config.json
+envbind config                          # show file path and current settings
+envbind config init                     # create config.json with defaults
 envbind config set default_binding dev
 envbind config get default_binding
 ```
 
-| Key | Default | Effect |
+| Setting | Default | What it does |
 |---|---|---|
-| `default_binding` | `""` | Binding name used when `arm`, `deploy`, or `exec` gets no `NAME` |
-| `shell` | `""` | Absolute shell path override; empty uses `$SHELL`, then `/bin/sh`. Relative paths are rejected. |
-| `keyring_service` | `"envbind"` | Keyring service name used to store bindings |
+| `default_binding` | empty | Binding name used when a command is given no `NAME` |
+| `shell` | empty | Full path to the shell to open. Empty uses `$SHELL`, then `/bin/sh`. Must be an absolute path. |
+| `keyring_service` | `"envbind"` | Name envbind uses inside your OS keyring |
 
-Changing `keyring_service` points envbind at a different keyring service;
-existing bindings remain under the old service. You can edit the file by hand;
-invalid JSON or invalid values make commands exit with code 1 and an error that
-names the file.
+Changing `keyring_service` starts a fresh vault under that name; older bindings
+stay under the previous name. You can edit the JSON by hand. Invalid JSON or
+unknown settings produce an error naming the file.
 
-With `default_binding` set:
+With `default_binding` set, these all work without a name:
 
 ```sh
-eval "$(envbind arm)"      # Bash/Zsh
-envbind arm | source       # Fish
+eval "$(envbind arm)"              # Bash/Zsh
+envbind arm | source               # Fish
 envbind deploy
 envbind exec -- printenv API_KEY
+eval "$(envbind direnv)"           # direnv .envrc
 ```
 
-## Command reference
+## What you can store
 
-```sh
-envbind                              # open the TUI
-envbind vault                        # list stored bindings
-envbind stash NAME KEY=VALUE...      # add or overwrite keys
-envbind drop NAME KEY                # remove one key
-envbind burn NAME                    # delete a binding
-envbind arm [--shell PATH] [NAME]    # print shell code for the current shell
-envbind direnv [NAME]                # POSIX shell code for a direnv .envrc
-envbind deploy [NAME]                # open a shell carrying the binding
-envbind exec [NAME] -- cmd [args...] # run one command carrying the binding
-envbind config [show|init|set|get]   # manage defaults
-envbind --version                    # print version
-envbind --help                       # usage summary
-```
+- **Binding name:** letters, digits, `.`, `_`, `-`, up to 64 characters, must
+  start with a letter or digit.
+- **Key names:** letters, digits, underscores; cannot start with a digit; up
+  to 128 characters.
+- **Values:** any text without a NUL character, up to 8192 characters. Spaces,
+  quotes, `=`, and new lines are fine.
+- Up to 128 keys per binding.
+- TUI fields accept one line per value. Values with new lines can be set from
+  the command line:
 
-`NAME` is optional on `arm`, `deploy`, and `exec` only when
-`default_binding` is configured.
+  ```sh
+  envbind stash dev CERT="$(cat cert.pem)"
+  ```
 
-## Security model
+## Keeping your secrets safe
 
-- Default backend is the OS keyring. envbind writes no secret files to disk.
-  It writes `config.json` (no secrets) and a per-service lock file under the
-  user cache directory (`~/.cache/envbind/locks/<hashed-service>.lock`, empty,
-  mode 0600) to serialize concurrent index updates; reads take a shared lock.
-  Lock waits honor the store timeout and refuse symlinks.
-- Names, keys, and revealed values are sanitized before TUI rendering, so
-  control characters from stored data cannot emit terminal escape sequences.
-- Secrets are passed to child processes through environment variables, never
-  argv, so they do not show in process listings for other users.
-- Environment variables are visible to processes running as the same user via
-  `/proc/<pid>/environ`. This is an OS property, not an envbind bug.
-- TUI values are masked until revealed. Reveal resets when leaving the detail
-  screen.
-- `arm` writes shell code to stdout for `eval`; treat that output as secrets
-  and do not log or echo it.
-- `eval` executes envbind's stdout as shell code. Use a trusted `envbind`
+What envbind does for you:
+
+- Secrets are stored in the system keyring, not in plain files.
+- Values are hidden in the TUI until you press `r`, and hidden again when you
+  leave or open a shell.
+- Secrets are passed to programs as environment variables, never as command
+  arguments, so other users cannot see them in the process list.
+- Shell output from `arm`/`direnv` is safely quoted, including quotes,
+  backslashes, and new lines.
+- Stored names and values are cleaned before display so they cannot send
+  hidden control codes to your terminal.
+- Config changes are written atomically with user-only permissions.
+- Concurrent changes to the vault are serialized so one change cannot erase
+  another.
+
+What you should know:
+
+- Programs running as **your own user** can read your environment variables.
+  This is how Unix works, not something envbind can prevent.
+- Revealed values stay in your terminal's scrollback after you hide them.
+- `arm` prints the secrets to your terminal for `eval` to consume. Do not log,
+  redirect, or share that output.
+- `eval` runs envbind's output as shell commands. Use a trusted `envbind`
   binary and a safe `PATH`.
-- The keyring path is covered by mock tests; integration with a live Secret
-  Service depends on your desktop session.
+- Binding names are visible as plain text in your keyring.
+- If your keyring service hangs, a command may wait while it finishes the
+  keyring call. Waiting for the vault lock is limited to 10 seconds.
 
-## Accepted risks
+## Troubleshooting
 
-These are known, deliberately accepted for this scope:
+**"keyring" errors on Linux or in SSH.**
+Your desktop keyring is locked, or there is no keyring service in that
+session. Unlock it and run `envbind vault` again. Headless servers usually
+have no Secret Service; run envbind in a desktop session or use a keyring
+provider that works there.
 
-- Environment variables are readable by same-UID processes via `/proc/<pid>/environ`.
-- Revealed values remain in terminal scrollback after leaving the detail screen.
-- Keyring calls are synchronous; a hung Secret Service can block a command while
-  it holds the vault lock until the OS call returns. Lock waiting itself is
-  bounded by the store timeout (10s).
-- Binding names are stored in the keyring index as plaintext metadata.
-- Newline-containing values can only be set from the CLI; TUI fields are single-line.
-- TUI save writes the whole form (last write wins against concurrent CLI edits);
-  CLI `stash`/`drop` are atomic per key and merge concurrent edits.
+**`arm` or `direnv` loads nothing.**
+Run `envbind vault` to confirm the binding exists, and `envbind arm NAME` to
+see the generated shell code. For direnv, check `direnv status` and re-run
+`direnv allow` after editing `.envrc`.
 
-Review policy: deep reviews stop when only accepted risks or style nits remain.
-Blockers and should-fix findings are fixed; everything here is out of scope.
+**A key stays set after switching bindings with `arm`.**
+`arm` does not remove old keys. Close the shell, `unset KEY` (Bash/Zsh), use
+`set -e KEY` (Fish), or use direnv so keys unload when you leave the folder.
+
+**A value with a new line is rejected in the TUI.**
+TUI fields are single-line. Use `envbind stash` from the command line.
+
+**Performance or keyring size errors with large bindings.**
+Large values count against your keyring service's size limits. Keep bindings
+small and split unrelated secrets into separate bindings.
 
 ## Development
+
+Only needed if you want to build or change envbind.
 
 ```sh
 make test    # go test -race ./...
