@@ -1,0 +1,60 @@
+package cli
+
+import (
+	"fmt"
+)
+
+const usage = `Usage: envbind [command]
+
+Commands:
+  vault   List every stored binding
+  stash   Add or overwrite keys on a binding
+  drop    Remove a key from a binding
+  burn    Delete a binding from the vault
+  arm     Print shell code to bind keys in the current shell
+  deploy  Open a shell already carrying a binding
+  exec    Run one command carrying a binding
+  config  Show or change defaults (default_environment, shell, keyring_service)
+
+NAME defaults to config default_environment when omitted.
+Run "envbind" with no command to open the TUI.
+`
+
+// Run dispatches CLI args and returns the process exit code.
+func Run(args []string, deps Deps) int {
+	if len(args) == 0 {
+		if deps.TUI == nil {
+			fmt.Fprintln(deps.Stderr, "TUI not available")
+			return 1
+		}
+		if err := deps.TUI(deps.Store); err != nil {
+			fmt.Fprintln(deps.Stderr, err)
+			return 1
+		}
+		return 0
+	}
+	switch args[0] {
+	case "--help", "-h", "help":
+		fmt.Fprint(deps.Stdout, usage)
+		return 0
+	case "vault":
+		return cmdVault(args[1:], deps)
+	case "stash":
+		return cmdStash(args[1:], deps)
+	case "drop":
+		return cmdDrop(args[1:], deps)
+	case "burn":
+		return cmdBurn(args[1:], deps)
+	case "arm":
+		return cmdArm(args[1:], deps)
+	case "deploy":
+		return cmdDeploy(args[1:], deps)
+	case "exec":
+		return cmdExec(args[1:], deps)
+	case "config":
+		return cmdConfig(args[1:], deps)
+	default:
+		fmt.Fprintf(deps.Stderr, "unknown command %q\n", args[0])
+		return 2
+	}
+}
