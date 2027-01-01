@@ -240,8 +240,9 @@ If something goes wrong, run `direnv status` or `direnv reload`.
 
 ## TUI guide
 
-Press `n` to create, `enter` to open, `e` to edit, `d` to delete, `q` to quit.
-Use `j`/`k` or the arrow keys to move.
+Press `n` to create, `enter` to open, `e` to edit, `d` to delete, `s` to sync
+(when Turso sync is configured), and `q` to quit. Use `j`/`k` or the arrow keys
+to move.
 
 | Where | Keys |
 |---|---|
@@ -260,7 +261,7 @@ Other things to know:
   goes into one field at a time.
 - If selecting text with the mouse does not work, hold `Shift` while selecting
   or use your terminal's copy shortcut.
-- Header shows `loading…` or `saving…` while talking to the keyring.
+- Header shows `loading…`, `saving…`, or `syncing…` while an operation runs.
 
 ## Command reference
 
@@ -313,6 +314,13 @@ them per command or from a password manager.
 
 Optionally set `ENVBIND_DEVICE_ID` to name this computer (defaults to its
 hostname).
+
+| Variable | Required | What it is |
+|---|---|---|
+| `TURSO_DATABASE_URL` | yes | `libsql://` or `https://` database URL (plain `http://` only for localhost) |
+| `TURSO_AUTH_TOKEN` | yes | Turso auth token |
+| `ENVBIND_SYNC_KEY` | yes | Sync passphrase, at least 12 characters; same on every computer |
+| `ENVBIND_DEVICE_ID` | no | Name for this computer shown in sync metadata (default: hostname) |
 
 Then run:
 
