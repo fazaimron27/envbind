@@ -2,7 +2,28 @@ package cli
 
 import (
 	"fmt"
+	"regexp"
+	"runtime/debug"
+	"strings"
 )
+
+var releaseTagRe = regexp.MustCompile(`^v\d+\.\d+\.\d+$`)
+
+// Version is set at build time via -ldflags. It defaults to "dev".
+var Version = "dev"
+
+func versionString() string {
+	if Version != "" && Version != "dev" {
+		return Version
+	}
+	if info, ok := debug.ReadBuildInfo(); ok {
+		v := strings.TrimSpace(info.Main.Version)
+		if releaseTagRe.MatchString(v) {
+			return strings.TrimPrefix(v, "v")
+		}
+	}
+	return "dev"
+}
 
 const usage = `Usage: envbind [command]
 
@@ -18,6 +39,7 @@ Commands:
 
 NAME defaults to config default_binding when omitted.
 Run "envbind" with no command to open the TUI.
+Run "envbind --version" to print the version.
 `
 
 // Run dispatches CLI args and returns the process exit code.
@@ -36,6 +58,9 @@ func Run(args []string, deps Deps) int {
 	switch args[0] {
 	case "--help", "-h", "help":
 		fmt.Fprint(deps.Stdout, usage)
+		return 0
+	case "--version", "-v", "version":
+		fmt.Fprintf(deps.Stdout, "envbind %s\n", versionString())
 		return 0
 	case "vault":
 		return cmdVault(args[1:], deps)

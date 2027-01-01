@@ -40,3 +40,33 @@ func TestRunUnknownCommand(t *testing.T) {
 		t.Fatalf("code = %d, want 2", code)
 	}
 }
+
+func TestRunVersion(t *testing.T) {
+	old := Version
+	t.Cleanup(func() { Version = old })
+	Version = "0.0.1"
+	deps, stdout, _ := testDeps()
+	if code := Run([]string{"--version"}, deps); code != 0 {
+		t.Fatalf("code = %d, want 0", code)
+	}
+	if stdout.String() != "envbind 0.0.1\n" {
+		t.Fatalf("stdout = %q", stdout.String())
+	}
+	deps2, stdout2, _ := testDeps()
+	if code := Run([]string{"version"}, deps2); code != 0 || stdout2.String() != "envbind 0.0.1\n" {
+		t.Fatalf("version cmd: code=%d out=%q", code, stdout2.String())
+	}
+}
+
+func TestRunVersionDefaultDev(t *testing.T) {
+	old := Version
+	t.Cleanup(func() { Version = old })
+	Version = "dev"
+	deps, stdout, _ := testDeps()
+	if code := Run([]string{"--version"}, deps); code != 0 {
+		t.Fatalf("code = %d, want 0", code)
+	}
+	if stdout.String() != "envbind dev\n" {
+		t.Fatalf("stdout = %q", stdout.String())
+	}
+}

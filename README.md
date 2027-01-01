@@ -13,6 +13,20 @@ single command. `envbind` never edits shell rc files, `/etc`, or runs a daemon.
 
 ## Install
 
+Download a release binary for v0.0.1 (Linux/macOS, amd64/arm64) from
+[GitHub Releases](https://github.com/fazaimron27/envbind/releases/tag/v0.0.1):
+
+```sh
+curl -LO https://github.com/fazaimron27/envbind/releases/download/v0.0.1/envbind_0.0.1_linux_amd64.tar.gz
+curl -LO https://github.com/fazaimron27/envbind/releases/download/v0.0.1/checksums.txt
+sha256sum -c checksums.txt --ignore-missing
+tar -xzf envbind_0.0.1_linux_amd64.tar.gz envbind
+install -Dm755 ./envbind ~/.local/bin/envbind   # optional: put it on PATH
+envbind --version
+```
+
+Replace `linux_amd64` with `linux_arm64`, `darwin_amd64`, or `darwin_arm64` as needed.
+
 Build from source:
 
 ```sh
@@ -25,10 +39,11 @@ install -Dm755 ./envbind ~/.local/bin/envbind   # optional: put it on PATH
 Or with `go install`:
 
 ```sh
-go install github.com/fazaimron27/envbind/cmd/envbind@latest
+go install github.com/fazaimron27/envbind/cmd/envbind@v0.0.1
 ```
 
-The examples below assume `envbind` is on your `PATH`.
+The examples below assume `envbind` is on your `PATH`. See
+[CHANGELOG.md](CHANGELOG.md) for release notes.
 
 ## Concepts
 
@@ -267,6 +282,7 @@ envbind arm [--shell PATH] [NAME]    # print shell code for the current shell
 envbind deploy [NAME]                # open a shell carrying the binding
 envbind exec [NAME] -- cmd [args...] # run one command carrying the binding
 envbind config [show|init|set|get]   # manage defaults
+envbind --version                    # print version
 envbind --help                       # usage summary
 ```
 

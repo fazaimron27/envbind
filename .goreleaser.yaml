@@ -1,13 +1,23 @@
 version: 2
 
+project_name: envbind
+
 builds:
   - main: ./cmd/envbind
     binary: envbind
     goos: [linux, darwin]
     goarch: [amd64, arm64]
+    env: [CGO_ENABLED=0]
+    ldflags:
+      - -s -w
+      - -X github.com/fazaimron27/envbind/internal/cli.Version={{.Version}}
 
 checksum:
   name_template: checksums.txt
 
 archives:
   - formats: [tar.gz]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+
+changelog:
+  use: github
