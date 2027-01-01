@@ -72,11 +72,11 @@ func TestRunShellUsesGetenvSHELLAndFallback(t *testing.T) {
 	_ = Run([]string{"stash", "dev", "A=1"}, deps)
 	var got *exec.Cmd
 	deps.Spawn = func(c *exec.Cmd) error { got = c; return nil }
-	deps.Getenv = func(string) string { return "/usr/bin/fish" }
+	deps.Getenv = func(string) string { return "/bin/bash" }
 	if code := Run([]string{"deploy", "dev"}, deps); code != 0 {
 		t.Fatalf("shell code = %d", code)
 	}
-	if got.Path != "/usr/bin/fish" || !contains(got.Args, "-i") {
+	if got.Path != "/bin/bash" || !contains(got.Args, "-i") {
 		t.Fatalf("path=%q args=%v", got.Path, got.Args)
 	}
 	if !contains(got.Env, "A=1") {
