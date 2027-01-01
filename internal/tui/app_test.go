@@ -3,6 +3,7 @@ package tui
 import (
 	"bytes"
 	"context"
+	"errors"
 	"strconv"
 	"strings"
 	"testing"
@@ -424,5 +425,32 @@ func TestListScrollsWithCursor(t *testing.T) {
 	}
 	if !strings.Contains(out, "of 40") {
 		t.Fatalf("range indicator missing")
+	}
+}
+
+type failDeleteStore struct{ store.Store }
+
+func (failDeleteStore) Delete(context.Context, string) error { return errors.New("boom") }
+
+func TestDeleteFailureKeepsModalName(t *testing.T) {
+	m := New(failDeleteStore{store.NewMemory()}).withBindings([]string{"staging"})
+	next, _ := m.Update(press('d'))
+	m = next.(Model)
+	next, cmd := m.Update(press('y'))
+	m = next.(Model)
+	if cmd == nil {
+		t.Fatal("no delete cmd")
+	}
+	msg := cmd()
+	next, _ = m.Update(msg)
+	m = next.(Model)
+	if m.screen != screenConfirm {
+		t.Fatalf("screen = %v, want screenConfirm", m.screen)
+	}
+	if m.pendingDelete != "staging" || !strings.Contains(viewText(m), `Burn "staging"?`) {
+		t.Fatalf("pendingDelete = %q view missing modal name", m.pendingDelete)
+	}
+	if m.loading {
+		t.Fatal("loading not cleared on error")
 	}
 }

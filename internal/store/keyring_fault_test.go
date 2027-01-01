@@ -330,3 +330,20 @@ func TestKeyringUpdateMergesConcurrentChanges(t *testing.T) {
 		t.Fatalf("lost update: %+v", got.Keys)
 	}
 }
+
+func TestKeyringDeleteCleansDanglingIndexEntry(t *testing.T) {
+	ctx := context.Background()
+	f := newFakeClient()
+	f.data["svc|"+keyIndex] = `["staging"]`
+	k := newKeyringWithClient("svc", f)
+	if err := k.Delete(ctx, "staging"); err != nil {
+		t.Fatalf("delete dangling entry: %v", err)
+	}
+	names, err := k.List(ctx)
+	if err != nil || len(names) != 0 {
+		t.Fatalf("index not cleaned: %v, %v", names, err)
+	}
+	if err := k.Delete(ctx, "staging"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("second delete = %v, want ErrNotFound", err)
+	}
+}

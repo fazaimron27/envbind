@@ -184,6 +184,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.err = nil
+		m.pendingDelete = ""
 		m.screen = screenList
 		m.loading = true
 		m.listSeq++
@@ -391,7 +392,6 @@ func (m Model) handleConfirmKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case key.Matches(msg, keys.Confirm):
 		s := m.store
 		name := m.pendingDelete
-		m.pendingDelete = ""
 		m.loading = true
 		return m, func() tea.Msg {
 			ctx, cancel := store.WithTimeout()

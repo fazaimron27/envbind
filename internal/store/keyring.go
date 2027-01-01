@@ -196,17 +196,21 @@ func (k *Keyring) Delete(ctx context.Context, name string) error {
 
 func (k *Keyring) deleteLocked(name string) error {
 	key := keyBindingPrefix + name
+	exists := true
 	if _, err := k.client.Get(k.service, key); err != nil {
-		if errors.Is(err, keyring.ErrNotFound) {
-			return ErrNotFound
+		if !errors.Is(err, keyring.ErrNotFound) {
+			return fmt.Errorf("keyring get %q: %w", name, err)
 		}
-		return fmt.Errorf("keyring get %q: %w", name, err)
+		exists = false
 	}
 	names, err := k.readIndex()
 	if err != nil {
 		return err
 	}
 	i := slices.Index(names, name)
+	if !exists && i < 0 {
+		return ErrNotFound
+	}
 	var oldNames []string
 	if i >= 0 {
 		oldNames = slices.Clone(names)
@@ -214,6 +218,10 @@ func (k *Keyring) deleteLocked(name string) error {
 		if err := k.writeIndex(next); err != nil {
 			return err
 		}
+	}
+	if !exists {
+		// Dangling index entry removed; nothing else to delete.
+		return nil
 	}
 	if err := k.client.Delete(k.service, key); err != nil && !errors.Is(err, keyring.ErrNotFound) {
 		var restoreErr error
