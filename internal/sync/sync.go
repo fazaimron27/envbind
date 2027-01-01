@@ -24,6 +24,13 @@ type Remote interface {
 	ReadKDF(ctx context.Context) (salt []byte, paramsJSON string, initialized bool, err error)
 	FetchRows(ctx context.Context) ([]turso.Row, error)
 	UpsertRows(ctx context.Context, rows []turso.Row) error
+	DeleteRows(ctx context.Context, ids []string) error
+	PurgeTombstones(ctx context.Context) (int64, error)
+	ReadManifest(ctx context.Context) (raw string, exists bool, err error)
+	WriteManifest(ctx context.Context, raw string) error
+	// Commit applies row upserts, deletions, tombstone purge, and the manifest
+	// write atomically.
+	Commit(ctx context.Context, rows []turso.Row, deleteIDs []string, purgeTombstones bool, manifestRaw string, expectedVersion int64) error
 }
 
 // Options configures one sync run.
@@ -92,7 +99,7 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 	if opts.PreferLocal && opts.PreferRemote {
 		return res, errors.New("sync: --prefer-local and --prefer-remote are mutually exclusive")
 	}
-	if !opts.DryRun && opts.StatePath == "" {
+	if opts.StatePath == "" {
 		return res, errors.New("sync: state path is required")
 	}
 	now := opts.Now
@@ -100,8 +107,13 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 		now = time.Now
 	}
 	var keys Keys
+	var salt []byte
+	var params KDFParams
+	var paramsJSON string
+	var initialized bool
+	var err error
 	if opts.DryRun {
-		salt, paramsJSON, initialized, err := opts.Remote.ReadKDF(ctx)
+		salt, paramsJSON, initialized, err = opts.Remote.ReadKDF(ctx)
 		if err != nil {
 			return res, err
 		}
@@ -115,7 +127,7 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 			res.Pushed = n
 			return res, nil
 		}
-		params, err := ParseKDFParams(paramsJSON)
+		params, err = ParseKDFParams(paramsJSON)
 		if err != nil {
 			return res, err
 		}
@@ -127,12 +139,12 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 		if err := opts.Remote.EnsureSchema(ctx); err != nil {
 			return res, err
 		}
-		salt, paramsJSON, err := opts.Remote.EnsureKDF(ctx, DefaultKDFJSON())
+		salt, paramsJSON, err = opts.Remote.EnsureKDF(ctx, DefaultKDFJSON())
 		if err != nil {
 			return res, err
 		}
 		res.RemoteInitialized = true
-		params, err := ParseKDFParams(paramsJSON)
+		params, err = ParseKDFParams(paramsJSON)
 		if err != nil {
 			return res, err
 		}
@@ -142,6 +154,12 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 		}
 	}
 
+	kdfDigest := keys.KDFDigest(salt, params)
+	st, err := loadState(opts.StatePath, keys)
+	if err != nil {
+		return res, fmt.Errorf("load sync state: %w", err)
+	}
+
 	local, err := loadLocal(ctx, opts.Store, keys)
 	if err != nil {
 		return res, err
@@ -149,6 +167,10 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 	res.LocalRows = len(local)
 
 	remoteRows, err := opts.Remote.FetchRows(ctx)
+	if err != nil {
+		return res, err
+	}
+	mf, err := verifyManifest(ctx, opts.Remote, keys, remoteRows, st.Version, len(st.Rows) > 0, kdfDigest)
 	if err != nil {
 		return res, err
 	}
@@ -167,11 +189,7 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 		res.RemoteRows++
 	}
 
-	st, err := loadState(opts.StatePath)
-	if err != nil {
-		return res, fmt.Errorf("load sync state: %w", err)
-	}
-	next := syncState{Rows: map[string]stateRow{}}
+	next := syncState{Rows: map[string]stateRow{}, Version: max(st.Version, mf.Version)}
 
 	ids := map[string]bool{}
 	for id := range local {
@@ -322,9 +340,26 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 				Deleted:   p.deleted,
 			})
 		}
-		if err := opts.Remote.UpsertRows(ctx, rows); err != nil {
-			return res, fmt.Errorf("push remote: %w", err)
+		finalByID := map[string]turso.Row{}
+		for _, r := range remoteRows {
+			finalByID[r.ID] = r
 		}
+		for _, r := range rows {
+			finalByID[r.ID] = r
+		}
+		finalRows := make([]turso.Row, 0, len(finalByID))
+		for _, r := range finalByID {
+			finalRows = append(finalRows, r)
+		}
+		version := next.Version + 1
+		_, raw, err := buildManifest(keys, finalRows, version, now().UnixMilli(), kdfDigest)
+		if err != nil {
+			return res, err
+		}
+		if err := opts.Remote.Commit(ctx, rows, nil, false, raw, mf.Version); err != nil {
+			return res, fmt.Errorf("commit remote: %w", err)
+		}
+		next.Version = version
 	}
 
 	// Apply pulled changes locally, grouped by binding.
@@ -332,7 +367,7 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 		return res, err
 	}
 
-	if err := saveState(opts.StatePath, next); err != nil {
+	if err := saveState(opts.StatePath, next, keys); err != nil {
 		return res, fmt.Errorf("save sync state: %w", err)
 	}
 	return res, nil

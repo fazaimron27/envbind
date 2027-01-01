@@ -3,8 +3,6 @@ package sync
 
 import (
 	"bytes"
-	"crypto/aes"
-	"crypto/cipher"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -13,15 +11,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"strings"
 
 	"golang.org/x/crypto/argon2"
+	"golang.org/x/crypto/chacha20poly1305"
 )
 
 const (
 	envelopePrefix = "envbind1:"
-	nonceSize      = 12
+	nonceSize      = chacha20poly1305.NonceSizeX // 24 bytes
 	tagSize        = 16
 )
 
@@ -57,23 +57,13 @@ func DefaultKDFJSON() string {
 	return string(b)
 }
 
-// Validate rejects unsupported or resource-exhausting KDF parameters coming from
-// remote metadata.
+// Validate rejects KDF parameters other than the exact version-1 profile.
+// Accepting remote-supplied weaker or heavier parameters would allow
+// downgrade or resource-exhaustion attacks.
 func (p KDFParams) Validate() error {
-	if p.Version != 1 || p.Algo != "argon2id" {
-		return fmt.Errorf("sync: unsupported KDF version/algo %d/%q", p.Version, p.Algo)
-	}
-	if p.Time < 1 || p.Time > 10 {
-		return fmt.Errorf("sync: KDF time out of range: %d", p.Time)
-	}
-	if p.MemoryKiB < 8*1024 || p.MemoryKiB > 1024*1024 {
-		return fmt.Errorf("sync: KDF memory out of range: %d KiB", p.MemoryKiB)
-	}
-	if p.Threads < 1 || p.Threads > 8 {
-		return fmt.Errorf("sync: KDF threads out of range: %d", p.Threads)
-	}
-	if p.KeyLen != 32 {
-		return fmt.Errorf("sync: KDF key length must be 32, got %d", p.KeyLen)
+	d := DefaultKDFParams()
+	if p != d {
+		return fmt.Errorf("sync: unsupported KDF parameters %+v (want version 1 profile %+v)", p, d)
 	}
 	return nil
 }
@@ -107,13 +97,20 @@ func DeriveKeysWith(passphrase string, salt []byte, p KDFParams) (Keys, error) {
 	if err := p.Validate(); err != nil {
 		return Keys{}, err
 	}
-	if len(salt) == 0 {
-		return Keys{}, errors.New("sync: empty KDF salt")
+	if len(salt) < 16 || len(salt) > 64 {
+		return Keys{}, fmt.Errorf("sync: invalid KDF salt length %d", len(salt))
 	}
 	master := argon2.IDKey([]byte(passphrase), salt, p.Time, p.MemoryKiB, p.Threads, p.KeyLen)
 	enc := hmacBytes(master, "envbind.sync/v1/enc")
 	mac := hmacBytes(master, "envbind.sync/v1/mac")
 	return Keys{Enc: enc, Mac: mac}, nil
+}
+
+func newMAC(key []byte, label string) hash.Hash {
+	h := hmac.New(sha256.New, key)
+	h.Write([]byte(label))
+	h.Write([]byte{0})
+	return h
 }
 
 func hmacBytes(key []byte, label string) []byte {
@@ -148,22 +145,18 @@ func RowAAD(id string, deleted bool, updatedAt int64, deviceID string) string {
 // EncryptPayload seals payload with AES-256-GCM bound to aad.
 // Output: "envbind1:" + base64(nonce || ciphertext || tag).
 func (k Keys) EncryptPayload(aad string, payload []byte) (string, error) {
-	if len(k.Enc) != 32 {
+	if len(k.Enc) != chacha20poly1305.KeySize {
 		return "", fmt.Errorf("sync: encryption key must be 32 bytes")
 	}
-	block, err := aes.NewCipher(k.Enc)
+	aead, err := chacha20poly1305.NewX(k.Enc)
 	if err != nil {
 		return "", fmt.Errorf("sync: cipher: %w", err)
-	}
-	gcm, err := cipher.NewGCM(block)
-	if err != nil {
-		return "", fmt.Errorf("sync: gcm: %w", err)
 	}
 	nonce := make([]byte, nonceSize)
 	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
 		return "", fmt.Errorf("sync: nonce: %w", err)
 	}
-	sealed := gcm.Seal(nil, nonce, payload, []byte(aad))
+	sealed := aead.Seal(nil, nonce, payload, []byte(aad))
 	out := make([]byte, 0, nonceSize+len(sealed))
 	out = append(out, nonce...)
 	out = append(out, sealed...)
@@ -181,17 +174,19 @@ func (k Keys) DecryptPayload(aad, envelope string) ([]byte, error) {
 	}
 	nonce := raw[:nonceSize]
 	sealed := raw[nonceSize:]
-	block, err := aes.NewCipher(k.Enc)
+	aead, err := chacha20poly1305.NewX(k.Enc)
 	if err != nil {
 		return nil, ErrDecrypt
 	}
-	gcm, err := cipher.NewGCM(block)
-	if err != nil {
-		return nil, ErrDecrypt
-	}
-	plain, err := gcm.Open(nil, nonce, sealed, []byte(aad))
+	plain, err := aead.Open(nil, nonce, sealed, []byte(aad))
 	if err != nil {
 		return nil, ErrDecrypt
 	}
 	return plain, nil
+}
+
+// KDFDigest binds the remote KDF salt and parameters into the signed manifest.
+func (k Keys) KDFDigest(salt []byte, p KDFParams) string {
+	b, _ := json.Marshal(p)
+	return k.macHex("kdf", hex.EncodeToString(salt), string(b))
 }

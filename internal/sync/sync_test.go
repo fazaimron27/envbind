@@ -2,7 +2,9 @@ package sync
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"sort"
 	"strings"
@@ -25,6 +27,7 @@ type fakeRemote struct {
 	kdfCalls    int
 	initialized bool // false simulates a fresh remote for read-only status
 	noInit      bool
+	manifest    string
 }
 
 func newFakeRemote() *fakeRemote {
@@ -63,6 +66,57 @@ func (f *fakeRemote) UpsertRows(_ context.Context, rows []turso.Row) error {
 	for _, r := range rows {
 		f.rows[r.ID] = r
 	}
+	return nil
+}
+func (f *fakeRemote) DeleteRows(_ context.Context, ids []string) error {
+	for _, id := range ids {
+		delete(f.rows, id)
+	}
+	return nil
+}
+func (f *fakeRemote) PurgeTombstones(context.Context) (int64, error) {
+	var n int64
+	for id, r := range f.rows {
+		if r.Deleted {
+			delete(f.rows, id)
+			n++
+		}
+	}
+	return n, nil
+}
+func (f *fakeRemote) ReadManifest(context.Context) (string, bool, error) {
+	return f.manifest, f.manifest != "", nil
+}
+func (f *fakeRemote) WriteManifest(_ context.Context, raw string) error {
+	f.manifest = raw
+	return nil
+}
+func (f *fakeRemote) Commit(_ context.Context, rows []turso.Row, deleteIDs []string, purge bool, manifestRaw string, expectedVersion int64) error {
+	if f.manifest != "" {
+		var m manifest
+		if err := json.Unmarshal([]byte(f.manifest), &m); err == nil && m.Version != expectedVersion {
+			return fmt.Errorf("commit conflict: remote version %d != expected %d", m.Version, expectedVersion)
+		}
+	} else if expectedVersion != 0 {
+		return fmt.Errorf("commit conflict: no manifest, expected version %d", expectedVersion)
+	}
+	for _, r := range rows {
+		f.rows[r.ID] = r
+	}
+	for _, id := range deleteIDs {
+		delete(f.rows, id)
+	}
+	if purge {
+		for id, r := range f.rows {
+			if r.Deleted {
+				delete(f.rows, id)
+			}
+		}
+	}
+	if manifestRaw != "" {
+		f.manifest = manifestRaw
+	}
+	f.upserts++
 	return nil
 }
 
@@ -115,7 +169,8 @@ func remoteValues(t *testing.T, remote *fakeRemote) map[string]string {
 }
 
 func TestCryptoRoundTripAndTamper(t *testing.T) {
-	keys := DeriveKeys("pass", []byte("salt"))
+	salt := []byte("0123456789abcdef")
+	keys := DeriveKeys("pass", salt)
 	env, err := keys.EncryptPayload("row1", []byte("hello"))
 	if err != nil {
 		t.Fatal(err)
@@ -144,7 +199,7 @@ func TestCryptoRoundTripAndTamper(t *testing.T) {
 	if _, err := keys.DecryptPayload(RowAAD("row1", false, 100, "dev2"), env); !errors.Is(err, ErrDecrypt) {
 		t.Fatalf("wrong device AAD err = %v", err)
 	}
-	other := DeriveKeys("other", []byte("salt"))
+	other := DeriveKeys("other", salt)
 	if _, err := other.DecryptPayload(aad, env); !errors.Is(err, ErrDecrypt) {
 		t.Fatalf("wrong key err = %v", err)
 	}
@@ -399,5 +454,144 @@ func TestWeakPassphraseRejected(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "at least 12") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestPurgeTombstonesUpdatesManifest(t *testing.T) {
+	a, b, remote, stateA, stateB := seedSynced(t, map[string]string{"A": "1", "B": "2"})
+	ctx := context.Background()
+	_ = b.Update(ctx, "dev", func(x *binding.Binding, _ bool) error { delete(x.Keys, "A"); return nil })
+	run(t, b, remote, stateB)
+	run(t, a, remote, stateA)
+	purged, err := Purge(ctx, Options{Store: a, Remote: remote, Passphrase: testPass, DeviceID: "dev1", StatePath: stateA})
+	if err != nil || purged != 1 {
+		t.Fatalf("purged=%d err=%v", purged, err)
+	}
+	for _, r := range remote.rows {
+		if r.Deleted {
+			t.Fatal("tombstone still present")
+		}
+	}
+	// Another sync still works after purge and manifest update.
+	if res := run(t, a, remote, stateA); len(res.Conflicts) != 0 {
+		t.Fatalf("post-purge sync conflicts: %+v", res)
+	}
+}
+
+func TestRekeyRewritesRowsAndState(t *testing.T) {
+	a, b, remote, stateA, stateB := seedSynced(t, map[string]string{"A": "1", "B": "2"})
+	ctx := context.Background()
+	const newPass = "new correct horse battery staple"
+	n, err := Rekey(ctx, Options{Store: a, Remote: remote, Passphrase: testPass, DeviceID: "dev1", StatePath: stateA}, newPass)
+	if err != nil || n != 2 {
+		t.Fatalf("rekey n=%d err=%v", n, err)
+	}
+	if len(remote.rows) != 2 {
+		t.Fatalf("rows after rekey = %d, want 2", len(remote.rows))
+	}
+	// Device B switches to the new passphrase; its old state file is signed
+	// with the old key, so remove it and resync from the signed remote.
+	if err := os.Remove(stateB); err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	optsB := Options{Store: b, Remote: remote, Passphrase: newPass, DeviceID: "dev2", StatePath: stateB}
+	res, err := Run(ctx, optsB)
+	if err != nil {
+		t.Fatalf("sync after rekey: %v", err)
+	}
+	_ = res
+	// Rekeying with the old passphrase must now fail to decrypt.
+	if _, err := Rekey(ctx, Options{Store: a, Remote: remote, Passphrase: testPass, DeviceID: "dev1", StatePath: stateA}, "another long passphrase"); err == nil {
+		t.Fatal("rekey with old passphrase succeeded")
+	}
+}
+
+func TestManifestTamperAndRollback(t *testing.T) {
+	a := store.NewMemory()
+	_ = a.Save(context.Background(), binding.Binding{Name: "dev", Keys: map[string]string{"A": "1"}})
+	remote := newFakeRemote()
+	stateA := t.TempDir() + "/a.json"
+	run(t, a, remote, stateA)
+	keys := DeriveKeys(testPass, remote.salt)
+	st, err := loadState(stateA, keys)
+	if err != nil || st.Version == 0 {
+		t.Fatalf("state version missing: %+v %v", st, err)
+	}
+	// Tamper manifest signature.
+	orig := remote.manifest
+	remote.manifest = orig[:len(orig)-3] + "abc"
+	if _, err := Run(context.Background(), Options{Store: a, Remote: remote, Passphrase: testPass, DeviceID: "dev1", StatePath: stateA}); err == nil {
+		t.Fatal("tampered manifest accepted")
+	}
+	remote.manifest = orig
+	// Rollback: lower manifest version below last seen state.
+	rows := make([]turso.Row, 0, len(remote.rows))
+	for _, r := range remote.rows {
+		rows = append(rows, r)
+	}
+	params := DefaultKDFParams()
+	_, raw, err := buildManifest(keys, rows, 0, 1, keys.KDFDigest(remote.salt, params))
+	if err != nil {
+		t.Fatal(err)
+	}
+	remote.manifest = raw
+	if _, err := Run(context.Background(), Options{Store: a, Remote: remote, Passphrase: testPass, DeviceID: "dev1", StatePath: stateA}); err == nil || !strings.Contains(err.Error(), "rollback") {
+		t.Fatalf("rollback err = %v", err)
+	}
+	// Missing manifest with rows is rejected.
+	remote.manifest = ""
+	if _, err := Run(context.Background(), Options{Store: a, Remote: remote, Passphrase: testPass, DeviceID: "dev1", StatePath: stateA}); err == nil || !strings.Contains(err.Error(), "manifest") {
+		t.Fatalf("missing manifest err = %v", err)
+	}
+}
+
+func TestMissingManifestAfterSyncDoesNotWipeLocal(t *testing.T) {
+	a := store.NewMemory()
+	_ = a.Save(context.Background(), binding.Binding{Name: "dev", Keys: map[string]string{"A": "secret"}})
+	remote := newFakeRemote()
+	stateA := t.TempDir() + "/a.json"
+	run(t, a, remote, stateA)
+	// Attacker with DB write deletes all rows and the manifest.
+	remote.rows = map[string]turso.Row{}
+	remote.manifest = ""
+	_, err := Run(context.Background(), Options{Store: a, Remote: remote, Passphrase: testPass, DeviceID: "dev1", StatePath: stateA})
+	if err == nil || !strings.Contains(err.Error(), "manifest missing") {
+		t.Fatalf("err = %v, want manifest missing", err)
+	}
+	got, lerr := a.Load(context.Background(), "dev")
+	if lerr != nil || got.Keys["A"] != "secret" {
+		t.Fatalf("local data wiped: %+v %v", got, lerr)
+	}
+}
+
+func TestStateFileTamperRejected(t *testing.T) {
+	a := store.NewMemory()
+	_ = a.Save(context.Background(), binding.Binding{Name: "dev", Keys: map[string]string{"A": "1"}})
+	remote := newFakeRemote()
+	stateA := t.TempDir() + "/a.json"
+	run(t, a, remote, stateA)
+	data, _ := os.ReadFile(stateA)
+	tampered := strings.Replace(string(data), `"version": 1`, `"version": 0`, 1)
+	if tampered == string(data) {
+		t.Fatalf("version not found in state: %s", data)
+	}
+	_ = os.WriteFile(stateA, []byte(tampered), 0o600)
+	if _, err := Run(context.Background(), Options{Store: a, Remote: remote, Passphrase: testPass, DeviceID: "dev1", StatePath: stateA}); err == nil || !strings.Contains(err.Error(), "signature") {
+		t.Fatalf("tampered state err = %v", err)
+	}
+}
+
+func TestWeakKDFParamsRejected(t *testing.T) {
+	for _, raw := range []string{
+		`{"version":1,"algo":"argon2id","time":1,"memory_kib":65536,"threads":1,"keylen":32}`,
+		`{"version":1,"algo":"argon2id","time":3,"memory_kib":1048576,"threads":8,"keylen":32}`,
+		`{"version":2,"algo":"argon2id","time":3,"memory_kib":65536,"threads":1,"keylen":32}`,
+	} {
+		if _, err := ParseKDFParams(raw); err == nil {
+			t.Errorf("ParseKDFParams(%s) accepted", raw)
+		}
+	}
+	if _, err := DeriveKeysWith("correct horse battery staple", []byte("short"), DefaultKDFParams()); err == nil {
+		t.Fatal("short salt accepted")
 	}
 }

@@ -1,6 +1,7 @@
 package sync
 
 import (
+	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -16,7 +17,15 @@ type stateRow struct {
 }
 
 type syncState struct {
-	Rows map[string]stateRow `json:"rows"`
+	Rows    map[string]stateRow `json:"rows"`
+	Version int64               `json:"version,omitempty"`
+	Sig     string              `json:"sig,omitempty"`
+}
+
+func (k Keys) signState(st syncState) string {
+	st.Sig = ""
+	body, _ := json.Marshal(st)
+	return k.macHex("state", string(body))
 }
 
 // DefaultStatePath returns a per-remote state file path under the user cache
@@ -35,7 +44,7 @@ func DefaultStatePath(getenv func(string) string, remoteURL string) (string, err
 	return filepath.Join(dir, "envbind", "sync", name), nil
 }
 
-func loadState(path string) (syncState, error) {
+func loadState(path string, keys Keys) (syncState, error) {
 	st := syncState{Rows: map[string]stateRow{}}
 	if path == "" {
 		return st, nil
@@ -56,16 +65,26 @@ func loadState(path string) (syncState, error) {
 	if st.Rows == nil {
 		st.Rows = map[string]stateRow{}
 	}
+	if st.Sig == "" {
+		if len(st.Rows) > 0 || st.Version > 0 {
+			return syncState{}, errors.New("sync: unsigned sync state file; delete it to resync")
+		}
+		return st, nil
+	}
+	if want := keys.signState(st); !hmac.Equal([]byte(want), []byte(st.Sig)) {
+		return syncState{}, errors.New("sync: sync state file signature invalid (tampered or from another passphrase)")
+	}
 	return st, nil
 }
 
-func saveState(path string, st syncState) error {
+func saveState(path string, st syncState, keys Keys) error {
 	if path == "" {
 		return errors.New("sync: state path is empty")
 	}
 	if st.Rows == nil {
 		st.Rows = map[string]stateRow{}
 	}
+	st.Sig = keys.signState(st)
 	data, err := json.MarshalIndent(st, "", "  ")
 	if err != nil {
 		return err

@@ -17,6 +17,8 @@ Service on Linux), so there is no database to run and no daemon to manage.
   [direnv](#load-secrets-automatically-when-you-enter-a-folder-direnv).
 - Keep the same bindings on several computers with
   [Turso sync](#keep-bindings-in-sync-across-computers-turso).
+- Import existing `.env` files or export a binding as dotenv/JSON for
+  [interop](#import-and-export-dotenv-files).
 
 A group of secrets is called a **binding**. For example, the `dev` binding
 might contain:
@@ -32,6 +34,8 @@ DATABASE_URL = postgres://localhost/app
   gnome-keyring, KWallet, or KeePassXC. This is usually already set up on a
   desktop.
 - **macOS:** Keychain, which is built in.
+- **Windows is not supported.** Builds and tested paths target Linux and macOS
+  only.
 - To check that envbind can reach your keyring:
 
   ```sh
@@ -251,6 +255,7 @@ to move.
 | Editor | `tab` next field, `shift+tab` previous, `ctrl+a` add a key, `ctrl+s` save, `esc` cancel |
 | Delete prompt | `y` delete, `n` or `esc` keep |
 | Discard prompt | `y` throw away changes, `n` or `esc` keep editing |
+| Sync conflicts | `l` keep local, `r` use remote, `esc` cancel |
 
 Other things to know:
 
@@ -276,13 +281,46 @@ Other things to know:
 | `envbind exec [NAME] -- cmd [args...]` | Run one command with the binding |
 | `envbind arm [--shell PATH] [NAME]` | Print shell code for your current shell |
 | `envbind direnv [NAME]` | Print shell code for a direnv `.envrc` |
+| `envbind import --dotenv FILE [NAME]` | Load keys from a `.env` file into a binding |
+| `envbind export [--format dotenv\|json] [NAME]` | Print a binding to stdout |
 | `envbind sync [status] [--prefer-local\|--prefer-remote]` | Sync bindings with an encrypted Turso database |
+| `envbind sync rekey` | Re-encrypt remote rows for a new passphrase |
+| `envbind sync purge` | Delete remote tombstones |
+| `envbind sync passphrase set\|clear` | Store or remove the sync passphrase in the OS keyring |
 | `envbind config [show\|init\|set\|get]` | Show or change default settings |
 | `envbind --version` | Print the version |
 | `envbind --help` | Show help |
 
 `NAME` can be left out of `deploy`, `exec`, `arm`, and `direnv` after you set
 `default_binding` in the config.
+
+## Import and export dotenv files
+
+Moving an existing project? Import its `.env` file into a binding:
+
+```sh
+envbind import --dotenv .env dev
+```
+
+This merges the file's keys into `dev` (existing keys are overwritten). The
+import supports `KEY=VALUE`, optional `export ` prefixes, blank lines and `#`
+comments, single/double quoted values, common backslash escapes, multi-line
+quoted values, and `=` inside values. Variable interpolation is not performed.
+Duplicate keys or malformed lines fail the whole import before anything is
+saved. Invalid key names or values are rejected with the key name only.
+
+Print a binding for a tool that reads files, or for inspection:
+
+```sh
+envbind export --format dotenv dev    # export KEY='value' lines (eval-safe)
+envbind export --format json dev      # JSON object on stdout
+```
+
+Both write to stdout only—envbind never creates a `.env` file for you. Redirect
+yourself if you need one, and delete it afterwards; plain files are not
+protected by the keyring. For tools that require a `.env` file at runtime,
+prefer chaining `dotenvx run` or direnv's `dotenv_if_exists` instead of leaving
+copies on disk.
 
 ## Keep bindings in sync across computers (Turso)
 
@@ -295,22 +333,30 @@ Requirements:
 - A Turso database URL (`libsql://` or `https://`) and auth token. Plain
   `http://` is refused except for localhost.
 - A sync passphrase of at least 12 characters that you choose. All computers
-  must use the same passphrase. envbind does not store it and cannot recover
-  it.
+  must use the same passphrase. envbind does not store it in the database and
+  cannot recover it.
 
-Set three environment variables for the command you run:
+The passphrase is looked up in this order:
+
+1. `ENVBIND_SYNC_KEY` environment variable.
+2. The OS keyring under the `sync-passphrase` item (store it once with
+   `envbind sync passphrase set`, remove with `sync passphrase clear`).
+3. An interactive terminal prompt (CLI only).
+
+The Turso URL and token still come from `TURSO_DATABASE_URL` and
+`TURSO_AUTH_TOKEN`. A convenient setup:
 
 ```sh
-TURSO_DATABASE_URL="libsql://your-db.turso.io" \
-TURSO_AUTH_TOKEN="your-turso-token" \
-ENVBIND_SYNC_KEY="your long sync passphrase" \
+envbind sync passphrase set          # prompts, or copies ENVBIND_SYNC_KEY into keyring
+export TURSO_DATABASE_URL="libsql://your-db.turso.io"
+export TURSO_AUTH_TOKEN="your-turso-token"
 envbind sync
 ```
 
-Avoid putting these in your shell profile with `export`: environment
-variables are readable by other processes running as your user, and your
-Turso token lets its holder modify or delete the remote rows. Prefer supplying
-them per command or from a password manager.
+Avoid putting the token in your shell profile: environment variables are
+readable by other processes running as your user, and the Turso token lets
+its holder modify or delete remote rows. Prefer supplying it per command or
+from a password manager.
 
 Optionally set `ENVBIND_DEVICE_ID` to name this computer (defaults to its
 hostname).
@@ -319,7 +365,7 @@ hostname).
 |---|---|---|
 | `TURSO_DATABASE_URL` | yes | `libsql://` or `https://` database URL (plain `http://` only for localhost) |
 | `TURSO_AUTH_TOKEN` | yes | Turso auth token |
-| `ENVBIND_SYNC_KEY` | yes | Sync passphrase, at least 12 characters; same on every computer |
+| `ENVBIND_SYNC_KEY` | no* | Sync passphrase, at least 12 characters; same on every computer. *Optional if stored in the keyring or entered at the prompt. |
 | `ENVBIND_DEVICE_ID` | no | Name for this computer shown in sync metadata (default: hostname) |
 
 Then run:
@@ -331,8 +377,9 @@ envbind sync status     # show what would change, without changing anything
 
 In the TUI, press `s` on the vault list to run the same two-way sync. The
 header shows `syncing…` while it runs; afterwards a status line reports pushed,
-pulled, and unchanged counts, or an error line lists conflicts. Conflicts need
-the CLI flags below to resolve.
+pulled, and unchanged counts. If both sides changed the same key, a conflict
+modal lists the keys: press `l` to keep local values, `r` to use remote
+values, or `esc` to cancel without resolving.
 
 What happens on a sync:
 
@@ -357,13 +404,29 @@ How the encryption works:
   with a random salt stored in the database. The KDF parameters are stored
   alongside the salt (`kdf_params`) so future changes can be versioned;
   unknown or out-of-range parameters from the remote are rejected.
+- A signed manifest in remote metadata records a monotonically increasing
+  version and a keyed digest of the complete row set. Rows changed, removed,
+  or rolled back without the passphrase fail verification before anything is
+  applied locally.
+- Change the passphrase with `envbind sync rekey` (set
+  `ENVBIND_SYNC_NEW_KEY` or enter it at the prompt). It decrypts every remote
+  row with the old passphrase, re-encrypts it with the new one, removes the old
+  rows, and rewrites the signed manifest and local sync state. Other computers
+  must switch to the new passphrase afterwards.
+- `envbind sync purge` deletes old tombstones from the database and updates the
+  manifest. Do this only after all computers have synced deletions.
 - Each row's binding name, key name, and value are encrypted together with
-  AES-256-GCM using a fresh random nonce. The row ID is a keyed hash, so Turso
+  XChaCha20-Poly1305 using a fresh random 192-bit nonce. The row ID is a keyed hash, so Turso
   cannot read names or values. The encrypted data is also bound to the row's
   `deleted` flag, timestamp, and device ID, so changing that metadata in the
   database makes decryption fail.
 - Local sync state is kept in the cache directory (`~/.cache/envbind/sync/`).
-  It stores keyed hashes and binding/key names, never secret values.
+  It stores keyed hashes and binding/key names, never secret values, and is
+  signed with a key derived from the passphrase so edits or stale restores are
+  detected.
+- Remote writes and the manifest update happen in one database transaction;
+  the manifest version is checked before committing so concurrent syncs fail
+  with a conflict instead of leaving mismatched rows.
 
 Things to know:
 
@@ -376,13 +439,14 @@ Things to know:
   or tamper with rows (tampering makes decryption fail; rollback is accepted as
   a normal remote change).
 - Conflicts are not auto-merged; the sync stops until you pick a side.
-- Deleted rows stay in Turso as encrypted tombstones; purge support is not
-  included yet.
+- Deleted rows stay in Turso as encrypted tombstones until you run
+  `envbind sync purge`.
 - Anyone with access to the database *and* the passphrase can read your
   secrets, so protect both.
 - `envbind sync status` is read-only: on a fresh database it reports
   `initialized=false` without creating tables or salt. Running a real sync
   creates them.
+- Windows is not supported; there are no Windows release binaries.
 
 ## Settings
 

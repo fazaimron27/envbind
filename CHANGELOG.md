@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- Add `envbind import --dotenv FILE [NAME]` and `envbind export --format dotenv|json [NAME]`.
+- Add sync rekeying (`envbind sync rekey`), tombstone purge (`envbind sync purge`), and keyring/interactive passphrase storage (`envbind sync passphrase set|clear`).
+- Add signed remote manifest (canonical row-set root, KDF binding, monotonic version) and manifest-version conflict guard in atomic batch commits.
+- Harden sync crypto: XChaCha20-Poly1305 with 192-bit nonces, exact version-1 KDF parameter profile, signed local sync state, constant-time MAC comparisons.
+- Add TUI conflict resolution modal (`l` keep local, `r` use remote, `esc` cancel).
+- Add live integration tests (real keyring + Turso), PTY TUI test, real shell e2e tests, sync fuzz tests; independent review fixes.
+- Release artifacts: SBOM per archive and cosign signature for checksums.
+- Document Windows as unsupported.
+
 ## [0.0.2] - 2027-01-01
 
 - Add `envbind sync [status] [--prefer-local|--prefer-remote]` for encrypted Turso sync (Argon2id + AES-256-GCM client-side encryption).

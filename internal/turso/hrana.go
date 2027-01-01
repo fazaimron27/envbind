@@ -19,8 +19,24 @@ type requestBody struct {
 }
 
 type request struct {
-	Type string         `json:"type"`
-	Stmt *statementBody `json:"stmt,omitempty"`
+	Type  string         `json:"type"`
+	Stmt  *statementBody `json:"stmt,omitempty"`
+	Batch *batchBody     `json:"batch,omitempty"`
+}
+
+type batchBody struct {
+	Steps []batchStep `json:"steps"`
+}
+
+type batchStep struct {
+	Stmt      *statementBody  `json:"stmt"`
+	Condition *batchCondition `json:"condition,omitempty"`
+}
+
+type batchCondition struct {
+	Type string          `json:"type"`
+	Step *int            `json:"step,omitempty"`
+	Cond *batchCondition `json:"cond,omitempty"`
 }
 
 type statementBody struct {
@@ -57,8 +73,9 @@ func marshalNoEscape(v any) ([]byte, error) {
 
 // Result is one decoded execute result.
 type Result struct {
-	Cols []string
-	Rows [][]any
+	Cols     []string
+	Rows     [][]any
+	Affected int64
 }
 
 func encodeValue(v any) (typedValue, error) {
@@ -102,6 +119,113 @@ func buildRequests(stmts []Statement) (requestBody, error) {
 	return requestBody{Requests: reqs}, nil
 }
 
+func buildStatementBody(stmt Statement) (statementBody, error) {
+	args := make([]typedValue, 0, len(stmt.Args))
+	for _, arg := range stmt.Args {
+		enc, err := encodeValue(arg)
+		if err != nil {
+			return statementBody{}, err
+		}
+		args = append(args, enc)
+	}
+	return statementBody{SQL: stmt.SQL, Args: args}, nil
+}
+
+func okCond(step int) *batchCondition {
+	return &batchCondition{Type: "ok", Step: &step}
+}
+
+// buildBatchRequest wraps stmts in one transactional Hrana batch:
+// BEGIN, conditional statements, conditional COMMIT, conditional ROLLBACK.
+func buildBatchRequest(stmts []Statement) (requestBody, error) {
+	steps := make([]batchStep, 0, len(stmts)+3)
+	steps = append(steps, batchStep{Stmt: &statementBody{SQL: "BEGIN", Args: []typedValue{}}})
+	prev := 0
+	for _, stmt := range stmts {
+		body, err := buildStatementBody(stmt)
+		if err != nil {
+			return requestBody{}, err
+		}
+		steps = append(steps, batchStep{Stmt: &body, Condition: okCond(prev)})
+		prev++
+	}
+	commitIdx := len(steps)
+	steps = append(steps, batchStep{Stmt: &statementBody{SQL: "COMMIT", Args: []typedValue{}}, Condition: okCond(prev)})
+	steps = append(steps, batchStep{
+		Stmt: &statementBody{SQL: "ROLLBACK", Args: []typedValue{}},
+		Condition: &batchCondition{
+			Type: "not",
+			Cond: okCond(commitIdx),
+		},
+	})
+	return requestBody{Requests: []request{
+		{Type: "batch", Batch: &batchBody{Steps: steps}},
+		{Type: "close"},
+	}}, nil
+}
+
+func decodeBatchResult(body []byte) error {
+	var top struct {
+		Results []json.RawMessage `json:"results"`
+	}
+	if err := json.Unmarshal(body, &top); err != nil || top.Results == nil {
+		return fmt.Errorf("turso: malformed batch response")
+	}
+	for _, raw := range top.Results {
+		var entry struct {
+			Type     string          `json:"type"`
+			Response json.RawMessage `json:"response"`
+			Error    *struct {
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal(raw, &entry); err != nil {
+			return fmt.Errorf("turso: malformed batch result")
+		}
+		switch entry.Type {
+		case "ok":
+			var resp struct {
+				Type   string `json:"type"`
+				Result struct {
+					StepErrors []json.RawMessage `json:"step_errors"`
+				} `json:"result"`
+			}
+			if err := json.Unmarshal(entry.Response, &resp); err != nil {
+				return fmt.Errorf("turso: malformed batch response")
+			}
+			if resp.Type == "close" {
+				continue
+			}
+			if resp.Type != "batch" {
+				return fmt.Errorf("turso: unexpected batch response type %q", resp.Type)
+			}
+			for _, se := range resp.Result.StepErrors {
+				if len(se) == 0 || string(bytes.TrimSpace(se)) == "null" {
+					continue
+				}
+				var errObj struct {
+					Message string `json:"message"`
+				}
+				_ = json.Unmarshal(se, &errObj)
+				msg := errObj.Message
+				if msg == "" {
+					msg = "batch step failed"
+				}
+				return fmt.Errorf("turso: %s", cleanRemoteText(msg))
+			}
+		case "error":
+			msg := "remote error"
+			if entry.Error != nil && entry.Error.Message != "" {
+				msg = entry.Error.Message
+			}
+			return fmt.Errorf("turso: %s", cleanRemoteText(msg))
+		default:
+			return fmt.Errorf("turso: unexpected result type %q", entry.Type)
+		}
+	}
+	return nil
+}
+
 func decodeResults(body []byte) ([]Result, error) {
 	var top struct {
 		Results []json.RawMessage `json:"results"`
@@ -140,12 +264,13 @@ func decodeResults(body []byte) ([]Result, error) {
 				Cols []struct {
 					Name string `json:"name"`
 				} `json:"cols"`
-				Rows [][]json.RawMessage `json:"rows"`
+				Rows          [][]json.RawMessage `json:"rows"`
+				AffectedCount int64               `json:"affected_row_count"`
 			}
 			if err := json.Unmarshal(resp.Result, &exec); err != nil {
 				return nil, fmt.Errorf("turso: malformed execute result")
 			}
-			res := Result{Cols: make([]string, len(exec.Cols))}
+			res := Result{Cols: make([]string, len(exec.Cols)), Affected: exec.AffectedCount}
 			for i, c := range exec.Cols {
 				res.Cols[i] = c.Name
 			}

@@ -24,6 +24,7 @@ const (
 	screenEdit
 	screenConfirm
 	screenDiscard
+	screenSyncConflict
 )
 
 type loadedMsg struct {
@@ -43,13 +44,15 @@ type deletedMsg struct{ err error }
 type launchedMsg struct{ err error }
 
 type syncedMsg struct {
-	res sync.Result
-	err error
+	res          sync.Result
+	err          error
+	preferLocal  bool
+	preferRemote bool
 }
 
 // SyncFunc runs one bidirectional sync. It is injected by the CLI layer so the
 // TUI does not read Turso configuration itself.
-type SyncFunc func(ctx context.Context) (sync.Result, error)
+type SyncFunc func(ctx context.Context, preferLocal, preferRemote bool) (sync.Result, error)
 
 const tuiSyncTimeout = 60 * time.Second
 
@@ -71,6 +74,7 @@ type Model struct {
 	saving        bool
 	syncing       bool
 	status        string
+	conflicts     []string
 
 	nameInput        textinput.Model
 	rows             []editRow
@@ -229,9 +233,18 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.err = nil
 		r := msg.res
 		m.status = fmt.Sprintf("Synced: %d pushed, %d pulled, %d unchanged", r.Pushed, r.Pulled, r.Unchanged)
-		if len(r.Conflicts) > 0 {
+		if len(r.Conflicts) > 0 && !msg.preferLocal && !msg.preferRemote {
+			m.conflicts = r.Conflicts
 			m.status = ""
-			m.err = fmt.Errorf("sync conflicts: %s; resolve with envbind sync --prefer-local or --prefer-remote", strings.Join(r.Conflicts, ", "))
+			m.screen = screenSyncConflict
+			return m, nil
+		}
+		if len(r.Conflicts) > 0 {
+			how := "kept local"
+			if msg.preferRemote {
+				how = "used remote"
+			}
+			m.status += fmt.Sprintf("; resolved %d conflicts (%s)", len(r.Conflicts), how)
 		}
 		m.loading = true
 		m.listSeq++
@@ -266,6 +279,8 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m.handleConfirmKey(msg)
 	case screenDiscard:
 		return m.handleDiscardKey(msg)
+	case screenSyncConflict:
+		return m.handleSyncConflictKey(msg)
 	}
 	return m, nil
 }
@@ -302,23 +317,43 @@ func (m Model) handleListKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.screen = screenConfirm
 		}
 	case key.Matches(msg, keys.Sync):
-		if m.syncing {
-			return m, nil
-		}
-		if m.syncFn == nil {
-			m.err = errors.New("sync is not configured")
-			return m, nil
-		}
-		m.syncing = true
+		return m.launchSync(false, false)
+	}
+	return m, nil
+}
+
+func (m Model) launchSync(preferLocal, preferRemote bool) (tea.Model, tea.Cmd) {
+	if m.syncing {
+		return m, nil
+	}
+	if m.syncFn == nil {
+		m.err = errors.New("sync is not configured")
+		return m, nil
+	}
+	m.syncing = true
+	m.err = nil
+	m.status = ""
+	m.conflicts = nil
+	m.screen = screenList
+	fn := m.syncFn
+	return m, func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), tuiSyncTimeout)
+		defer cancel()
+		res, err := fn(ctx, preferLocal, preferRemote)
+		return syncedMsg{res: res, err: err, preferLocal: preferLocal, preferRemote: preferRemote}
+	}
+}
+
+func (m Model) handleSyncConflictKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "l":
+		return m.launchSync(true, false)
+	case "r":
+		return m.launchSync(false, true)
+	case "esc":
+		m.conflicts = nil
+		m.screen = screenList
 		m.err = nil
-		m.status = ""
-		fn := m.syncFn
-		return m, func() tea.Msg {
-			ctx, cancel := context.WithTimeout(context.Background(), tuiSyncTimeout)
-			defer cancel()
-			res, err := fn(ctx)
-			return syncedMsg{res: res, err: err}
-		}
 	}
 	return m, nil
 }
@@ -337,6 +372,8 @@ func (m Model) View() tea.View {
 		right = "confirm"
 	case screenDiscard:
 		right = "discard"
+	case screenSyncConflict:
+		right = "sync"
 	}
 	if m.loading {
 		if right != "" {
@@ -384,6 +421,8 @@ func (m Model) bodyView(f frame) string {
 		return m.confirmView(f)
 	case screenDiscard:
 		return m.discardView(f)
+	case screenSyncConflict:
+		return m.syncConflictView(f)
 	default:
 		return m.listView(f)
 	}
@@ -492,6 +531,25 @@ func (m Model) discardView(f frame) string {
 		mutedStyle.Render("Your edits to this binding will be lost.") + "\n\n" +
 		keyHints("y", "discard", "n", "keep editing")
 	modal := panelStyle(mw, 8, colAccent).Render(body)
+	return centerBlock(modal, f.width, f.height)
+}
+
+func (m Model) syncConflictView(f frame) string {
+	mw := 56
+	if f.width < mw {
+		mw = f.width
+	}
+	body := badgeWarnStyle.Render("Sync conflicts") + "\n\n"
+	limit := min(len(m.conflicts), 6)
+	for i := 0; i < limit; i++ {
+		body += "  • " + sanitizeDisplay(m.conflicts[i]) + "\n"
+	}
+	if len(m.conflicts) > limit {
+		body += mutedStyle.Render(fmt.Sprintf("  … and %d more", len(m.conflicts)-limit)) + "\n"
+	}
+	body += "\n" + mutedStyle.Render("These keys changed both locally and remotely.") + "\n\n" +
+		keyHints("l", "keep local", "r", "use remote", "esc", "cancel")
+	modal := panelStyle(mw, 10+limit, colAccent).Render(body)
 	return centerBlock(modal, f.width, f.height)
 }
 

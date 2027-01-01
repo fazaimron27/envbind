@@ -19,5 +19,15 @@ archives:
   - formats: [tar.gz]
     name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
 
+sboms:
+  - artifacts: archive
+
+signs:
+  - id: cosign
+    cmd: cosign
+    signature: "${artifact}.sig"
+    args: ["sign-blob", "--yes", "--output-signature=${signature}", "${artifact}"]
+    artifacts: checksum
+
 changelog:
   use: github

@@ -458,7 +458,7 @@ func TestDeleteFailureKeepsModalName(t *testing.T) {
 
 func TestSyncKeyRunsAsyncSync(t *testing.T) {
 	called := false
-	fn := func(ctx context.Context) (sync.Result, error) {
+	fn := func(ctx context.Context, preferLocal, preferRemote bool) (sync.Result, error) {
 		called = true
 		return sync.Result{Pushed: 2, Pulled: 1, Unchanged: 3}, nil
 	}
@@ -494,8 +494,39 @@ func TestSyncWithoutConfigShowsError(t *testing.T) {
 	}
 }
 
-func TestSyncConflictsShowError(t *testing.T) {
-	fn := func(context.Context) (sync.Result, error) {
+func TestSyncConflictsOpenModalAndResolve(t *testing.T) {
+	var gotPrefL, gotPrefR bool
+	calls := 0
+	fn := func(_ context.Context, preferLocal, preferRemote bool) (sync.Result, error) {
+		calls++
+		if calls == 1 {
+			return sync.Result{Conflicts: []string{"dev/A"}}, nil
+		}
+		gotPrefL, gotPrefR = preferLocal, preferRemote
+		return sync.Result{Pushed: 1, Conflicts: []string{"dev/A"}}, nil
+	}
+	m := NewWithOptions(store.NewMemory(), "", fn)
+	next, cmd := m.Update(press('s'))
+	m = next.(Model)
+	next, _ = m.Update(cmd())
+	m = next.(Model)
+	if m.screen != screenSyncConflict || len(m.conflicts) != 1 || !strings.Contains(viewText(m), "dev/A") {
+		t.Fatalf("screen=%v conflicts=%v view=%q", m.screen, m.conflicts, viewText(m))
+	}
+	next, cmd = m.Update(press('l'))
+	m = next.(Model)
+	if cmd == nil || !m.syncing {
+		t.Fatalf("resolve local did not start sync")
+	}
+	next, _ = m.Update(cmd())
+	m = next.(Model)
+	if !gotPrefL || gotPrefR || !strings.Contains(m.status, "resolved 1 conflicts (kept local)") {
+		t.Fatalf("prefL=%v prefR=%v status=%q", gotPrefL, gotPrefR, m.status)
+	}
+}
+
+func TestSyncConflictModalEscCancels(t *testing.T) {
+	fn := func(context.Context, bool, bool) (sync.Result, error) {
 		return sync.Result{Conflicts: []string{"dev/A"}}, nil
 	}
 	m := NewWithOptions(store.NewMemory(), "", fn)
@@ -503,7 +534,9 @@ func TestSyncConflictsShowError(t *testing.T) {
 	m = next.(Model)
 	next, _ = m.Update(cmd())
 	m = next.(Model)
-	if m.err == nil || !strings.Contains(m.err.Error(), "sync conflicts: dev/A") || m.status != "" {
-		t.Fatalf("err=%v status=%q", m.err, m.status)
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	m = next.(Model)
+	if m.screen != screenList || len(m.conflicts) != 0 || m.err != nil {
+		t.Fatalf("screen=%v conflicts=%v err=%v", m.screen, m.conflicts, m.err)
 	}
 }

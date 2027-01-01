@@ -42,11 +42,13 @@ func DefaultDeps() (Deps, error) {
 	deps.TUI = func(s store.Store) error {
 		inner := deps
 		inner.Store = s
-		return tui.RunWithOptions(s, cfg.Shell, func(ctx context.Context) (sync.Result, error) {
-			opts, err := syncOptions(inner)
+		return tui.RunWithOptions(s, cfg.Shell, func(ctx context.Context, preferLocal, preferRemote bool) (sync.Result, error) {
+			opts, err := syncOptions(inner, false)
 			if err != nil {
 				return sync.Result{}, err
 			}
+			opts.PreferLocal = preferLocal
+			opts.PreferRemote = preferRemote
 			return sync.Run(ctx, opts)
 		})
 	}

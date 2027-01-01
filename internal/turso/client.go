@@ -74,6 +74,21 @@ func (c *Client) Execute(ctx context.Context, stmts []Statement) ([]Result, erro
 	if err != nil {
 		return nil, err
 	}
+	data, err := c.postPipeline(ctx, body)
+	if err != nil {
+		return nil, err
+	}
+	results, err := decodeResults(data)
+	if err != nil {
+		return nil, err
+	}
+	if len(results) != len(stmts) {
+		return nil, fmt.Errorf("turso: unexpected result count %d, want %d", len(results), len(stmts))
+	}
+	return results, nil
+}
+
+func (c *Client) postPipeline(ctx context.Context, body requestBody) ([]byte, error) {
 	encoded, err := marshalNoEscape(body)
 	if err != nil {
 		return nil, err
@@ -100,14 +115,56 @@ func (c *Client) Execute(ctx context.Context, stmts []Statement) ([]Result, erro
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("turso: HTTP %d: %s", resp.StatusCode, cleanRemoteText(strings.TrimSpace(string(data))))
 	}
-	results, err := decodeResults(data)
+	return data, nil
+}
+
+// Commit applies row upserts, row deletions, optional tombstone purge, and the
+// signed manifest write in one transactional Hrana batch.
+func (c *Client) Commit(ctx context.Context, rows []Row, deleteIDs []string, purgeTombstones bool, manifestRaw string, expectedVersion int64) error {
+	// Optimistic-concurrency guard: fail the whole batch (via integer overflow
+	// in the ELSE branch) when the stored manifest version no longer matches.
+	guard := Statement{
+		SQL:  "SELECT CASE WHEN COALESCE(json_extract((SELECT value FROM envbind_meta WHERE key = ?), '$.version'), 0) = ? THEN 1 ELSE abs(-9223372036854775808) END",
+		Args: []any{manifestKey, expectedVersion},
+	}
+	stmts := []Statement{guard}
+	if len(rows) > 0 {
+		sql, args := upsertRowsStatement(rows)
+		stmts = append(stmts, Statement{SQL: sql, Args: args})
+	}
+	if len(deleteIDs) > 0 {
+		placeholders := make([]string, len(deleteIDs))
+		args := make([]any, len(deleteIDs))
+		for i, id := range deleteIDs {
+			placeholders[i] = "?"
+			args[i] = id
+		}
+		stmts = append(stmts, Statement{SQL: "DELETE FROM envbind_rows WHERE id IN (" + strings.Join(placeholders, ", ") + ")", Args: args})
+	}
+	if purgeTombstones {
+		stmts = append(stmts, Statement{SQL: "DELETE FROM envbind_rows WHERE deleted = 1"})
+	}
+	if manifestRaw != "" {
+		stmts = append(stmts, Statement{
+			SQL:  "INSERT INTO envbind_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+			Args: []any{manifestKey, manifestRaw},
+		})
+	}
+	body, err := buildBatchRequest(stmts)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	if len(results) != len(stmts) {
-		return nil, fmt.Errorf("turso: unexpected result count %d, want %d", len(results), len(stmts))
+	data, err := c.postPipeline(ctx, body)
+	if err != nil {
+		return err
 	}
-	return results, nil
+	if err := decodeBatchResult(data); err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "integer overflow") {
+			return errors.New("turso: commit conflict: remote changed concurrently; re-run sync")
+		}
+		return err
+	}
+	return nil
 }
 
 // EnsureSchema creates the envbind tables if they do not exist.
@@ -207,7 +264,7 @@ func parseSalt(v any) ([]byte, error) {
 		return nil, errors.New("turso: kdf_salt is not text")
 	}
 	b, err := hex.DecodeString(s)
-	if err != nil || len(b) == 0 {
+	if err != nil || len(b) < 16 || len(b) > 64 {
 		return nil, errors.New("turso: invalid kdf_salt")
 	}
 	return b, nil
@@ -258,11 +315,7 @@ func (c *Client) FetchRows(ctx context.Context) ([]Row, error) {
 	return rows, nil
 }
 
-// UpsertRows writes all rows in one statement.
-func (c *Client) UpsertRows(ctx context.Context, rows []Row) error {
-	if len(rows) == 0 {
-		return nil
-	}
+func upsertRowsStatement(rows []Row) (string, []any) {
 	var b strings.Builder
 	b.WriteString("INSERT INTO envbind_rows (id, payload, updated_at, device_id, deleted) VALUES ")
 	args := make([]any, 0, len(rows)*5)
@@ -274,6 +327,68 @@ func (c *Client) UpsertRows(ctx context.Context, rows []Row) error {
 		args = append(args, r.ID, r.Payload, r.UpdatedAt, r.DeviceID, r.Deleted)
 	}
 	b.WriteString(" ON CONFLICT(id) DO UPDATE SET payload = excluded.payload, updated_at = excluded.updated_at, device_id = excluded.device_id, deleted = excluded.deleted")
-	_, err := c.Execute(ctx, []Statement{{SQL: b.String(), Args: args}})
+	return b.String(), args
+}
+
+// UpsertRows writes all rows in one statement.
+func (c *Client) UpsertRows(ctx context.Context, rows []Row) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	sql, args := upsertRowsStatement(rows)
+	_, err := c.Execute(ctx, []Statement{{SQL: sql, Args: args}})
 	return err
+}
+
+const manifestKey = "manifest"
+
+// ReadManifest returns the stored signed manifest JSON, or exists=false.
+func (c *Client) ReadManifest(ctx context.Context) (string, bool, error) {
+	res, err := c.Execute(ctx, []Statement{{SQL: "SELECT value FROM envbind_meta WHERE key = ?", Args: []any{manifestKey}}})
+	if err != nil {
+		if isNoSuchTable(err) {
+			return "", false, nil
+		}
+		return "", false, err
+	}
+	if len(res[0].Rows) == 0 {
+		return "", false, nil
+	}
+	return rowString(res[0].Rows, 0, 0), true, nil
+}
+
+// WriteManifest stores the signed manifest JSON.
+func (c *Client) WriteManifest(ctx context.Context, raw string) error {
+	_, err := c.Execute(ctx, []Statement{{
+		SQL:  "INSERT INTO envbind_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+		Args: []any{manifestKey, raw},
+	}})
+	return err
+}
+
+// DeleteRows deletes rows by id.
+func (c *Client) DeleteRows(ctx context.Context, ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	placeholders := make([]string, len(ids))
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		placeholders[i] = "?"
+		args[i] = id
+	}
+	_, err := c.Execute(ctx, []Statement{{
+		SQL:  "DELETE FROM envbind_rows WHERE id IN (" + strings.Join(placeholders, ", ") + ")",
+		Args: args,
+	}})
+	return err
+}
+
+// PurgeTombstones deletes all rows marked deleted and returns the count.
+func (c *Client) PurgeTombstones(ctx context.Context) (int64, error) {
+	res, err := c.Execute(ctx, []Statement{{SQL: "DELETE FROM envbind_rows WHERE deleted = 1"}})
+	if err != nil {
+		return 0, err
+	}
+	return res[0].Affected, nil
 }
