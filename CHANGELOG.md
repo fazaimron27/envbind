@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## [0.0.2] - 2027-01-01
 
 - Add `envbind sync [status] [--prefer-local|--prefer-remote]` for encrypted Turso sync (Argon2id + AES-256-GCM client-side encryption).
 - Add `s` key in the TUI vault list to run a sync and show the result or conflict error.
