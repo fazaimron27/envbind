@@ -351,3 +351,42 @@ func TestExecRejectsFlagLikeName(t *testing.T) {
 		t.Fatalf("stderr = %q", stderr.String())
 	}
 }
+
+func TestDirenvIgnoresConfiguredShell(t *testing.T) {
+	deps, stdout, stderr := testDeps()
+	deps.Config.Shell = "/usr/bin/fish"
+	deps.Config.DefaultBinding = "dev"
+	_ = Run([]string{"stash", "dev", "A=1"}, deps)
+	deps.Getenv = func(k string) string {
+		if k == "SHELL" {
+			return "/usr/bin/fish"
+		}
+		return ""
+	}
+	if code := Run([]string{"direnv", "dev"}, deps); code != 0 {
+		t.Fatalf("code = %d stderr = %q", code, stderr.String())
+	}
+	if stdout.String() != "export A='1'\n" {
+		t.Fatalf("stdout = %q, want POSIX export", stdout.String())
+	}
+	stdout.Reset()
+	if code := Run([]string{"direnv"}, deps); code != 0 || stdout.String() != "export A='1'\n" {
+		t.Fatalf("default binding: code=%d out=%q", code, stdout.String())
+	}
+}
+
+func TestDirenvErrors(t *testing.T) {
+	deps, _, stderr := testDeps()
+	if code := Run([]string{"direnv", "a", "b"}, deps); code != 2 {
+		t.Fatalf("too many args code = %d", code)
+	}
+	if code := Run([]string{"direnv", "-x"}, deps); code != 2 {
+		t.Fatalf("flag arg code = %d", code)
+	}
+	if code := Run([]string{"direnv", "nope"}, deps); code != 1 {
+		t.Fatalf("missing binding code = %d", code)
+	}
+	if !strings.Contains(stderr.String(), "not found") {
+		t.Fatalf("stderr = %q", stderr.String())
+	}
+}

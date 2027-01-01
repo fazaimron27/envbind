@@ -238,6 +238,50 @@ screen, hold `Shift` while selecting, or use your terminal's copy shortcut.
 
    Never use `eval $(...)` without quotes; word splitting breaks quoted values.
 
+## direnv integration
+
+direnv runs `.envrc` files in Bash and reloads the environment diff when you
+enter or leave a directory. Use the `direnv` helper, which always prints POSIX
+`export` syntax and ignores `config.shell` / `$SHELL`:
+
+```sh
+# project/.envrc
+eval "$(envbind direnv dev)"
+```
+
+Then allow the file once:
+
+```sh
+direnv allow
+```
+
+Entering the directory binds `dev` keys; leaving removes them (direnv restores
+the previous environment). `NAME` can be omitted when `default_binding` is set.
+
+Notes:
+- Do not put production bindings in `.envrc`; direnv loads them automatically
+  on `cd` without a prompt. Use low-risk dev bindings.
+- `envbind direnv` ignores your configured shell on purpose: direnv evaluates
+  `.envrc` with Bash even when your interactive shell is Fish.
+- The keyring must be unlocked when direnv runs. On headless/SSH sessions with
+  no Secret Service, `direnv allow` or `cd` fails; check with `envbind vault`.
+- `.envrc` contains only the binding name, not secret values.
+- Optional `direnvrc` shortcut (`~/.config/direnv/direnvrc`):
+
+  ```sh
+  use_envbind() {
+    local name="${1:-}"
+    if [ -n "$name" ]; then
+      eval "$(envbind direnv "$name")"
+    else
+      eval "$(envbind direnv)"
+    fi
+  }
+  ```
+
+  Then `.envrc` can say `use envbind dev`.
+- Debug with `direnv status` or `direnv reload` after changing `.envrc`.
+
 ## Configuration
 
 Optional JSON file at `$XDG_CONFIG_HOME/envbind/config.json`, defaulting to
@@ -279,6 +323,7 @@ envbind stash NAME KEY=VALUE...      # add or overwrite keys
 envbind drop NAME KEY                # remove one key
 envbind burn NAME                    # delete a binding
 envbind arm [--shell PATH] [NAME]    # print shell code for the current shell
+envbind direnv [NAME]                # POSIX shell code for a direnv .envrc
 envbind deploy [NAME]                # open a shell carrying the binding
 envbind exec [NAME] -- cmd [args...] # run one command carrying the binding
 envbind config [show|init|set|get]   # manage defaults

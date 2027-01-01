@@ -385,3 +385,37 @@ func cmdConfig(args []string, deps Deps) int {
 		return 2
 	}
 }
+
+// cmdDirenv prints POSIX shell code for use in a direnv .envrc. direnv
+// evaluates .envrc files with Bash, so the output ignores config.shell and
+// $SHELL and always uses POSIX export syntax.
+func cmdDirenv(args []string, deps Deps) int {
+	if len(args) > 1 {
+		fmt.Fprintln(deps.Stderr, "usage: envbind direnv [NAME]")
+		return 2
+	}
+	name := ""
+	if len(args) == 1 {
+		name = args[0]
+	}
+	if strings.HasPrefix(name, "-") {
+		fmt.Fprintln(deps.Stderr, "usage: envbind direnv [NAME]")
+		return 2
+	}
+	resolved, err := resolveName(deps, name)
+	if err != nil {
+		fmt.Fprintln(deps.Stderr, err)
+		return 2
+	}
+	b, code := loadBinding(deps, resolved)
+	if code != 0 {
+		return code
+	}
+	out, err := shell.Render(shell.POSIX, b.Keys)
+	if err != nil {
+		fmt.Fprintln(deps.Stderr, err)
+		return 1
+	}
+	fmt.Fprint(deps.Stdout, out)
+	return 0
+}

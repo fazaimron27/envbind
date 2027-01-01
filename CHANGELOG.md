@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Add `envbind direnv [NAME]` helper for direnv `.envrc` files.
+
 ## [0.0.1] - 2027-01-01
 
 First release.
