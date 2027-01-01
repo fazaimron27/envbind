@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Add `envbind sync [status] [--prefer-local|--prefer-remote]` for encrypted Turso sync (Argon2id + AES-256-GCM client-side encryption).
+- Add `s` key in the TUI vault list to run a sync and show the result or conflict error.
+- Sync hardening: authenticated row metadata (deleted flag, timestamp, device), versioned KDF parameters stored remotely, minimum 12-character passphrase, HTTPS required (localhost HTTP allowed), sanitized remote error text, read-only `sync status` on uninitialized remotes.
 - Add `envbind direnv [NAME]` helper for direnv `.envrc` files.
 
 ## [0.0.1] - 2027-01-01

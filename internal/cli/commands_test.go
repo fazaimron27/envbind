@@ -390,3 +390,10 @@ func TestDirenvErrors(t *testing.T) {
 		t.Fatalf("stderr = %q", stderr.String())
 	}
 }
+
+func TestSyncUsageInHelp(t *testing.T) {
+	deps, stdout, _ := testDeps()
+	if code := Run([]string{"--help"}, deps); code != 0 || !strings.Contains(stdout.String(), "sync") {
+		t.Fatalf("help missing sync: code=%d out=%q", code, stdout.String())
+	}
+}

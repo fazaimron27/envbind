@@ -1,12 +1,14 @@
 package cli
 
 import (
+	"context"
 	"io"
 	"os"
 	"os/exec"
 
 	"github.com/fazaimron27/envbind/internal/config"
 	"github.com/fazaimron27/envbind/internal/store"
+	"github.com/fazaimron27/envbind/internal/sync"
 	"github.com/fazaimron27/envbind/internal/tui"
 )
 
@@ -19,6 +21,7 @@ type Deps struct {
 	Stdout, Stderr io.Writer
 	Spawn          func(*exec.Cmd) error
 	Config         config.Config
+	SyncRemote     sync.Remote // nil uses the real Turso client
 }
 
 // DefaultDeps wires real OS dependencies, loading config from disk.
@@ -27,14 +30,25 @@ func DefaultDeps() (Deps, error) {
 	if err != nil {
 		return Deps{}, err
 	}
-	return Deps{
+	deps := Deps{
 		Store:  store.NewKeyring(cfg.KeyringService),
-		TUI:    func(s store.Store) error { return tui.RunWithShell(s, cfg.Shell) },
 		Getenv: os.Getenv,
 		Stdin:  os.Stdin,
 		Stdout: os.Stdout,
 		Stderr: os.Stderr,
 		Spawn:  func(c *exec.Cmd) error { return c.Run() },
 		Config: cfg,
-	}, nil
+	}
+	deps.TUI = func(s store.Store) error {
+		inner := deps
+		inner.Store = s
+		return tui.RunWithOptions(s, cfg.Shell, func(ctx context.Context) (sync.Result, error) {
+			opts, err := syncOptions(inner)
+			if err != nil {
+				return sync.Result{}, err
+			}
+			return sync.Run(ctx, opts)
+		})
+	}
+	return deps, nil
 }

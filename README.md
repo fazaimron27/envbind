@@ -15,6 +15,8 @@ Service on Linux), so there is no database to run and no daemon to manage.
 - Load those secrets into the shell you are already using.
 - Load them automatically when you `cd` into a project with
   [direnv](#load-secrets-automatically-when-you-enter-a-folder-direnv).
+- Keep the same bindings on several computers with
+  [Turso sync](#keep-bindings-in-sync-across-computers-turso).
 
 A group of secrets is called a **binding**. For example, the `dev` binding
 might contain:
@@ -243,7 +245,7 @@ Use `j`/`k` or the arrow keys to move.
 
 | Where | Keys |
 |---|---|
-| Vault list | `j`/`k` or arrows move, `enter` open, `n` new, `d` delete, `q` quit |
+| Vault list | `j`/`k` or arrows move, `enter` open, `n` new, `d` delete, `s` sync, `q` quit |
 | Binding detail | `enter` open shell, `r` show/hide values, `e` edit, `esc` back, `q` quit |
 | Editor | `tab` next field, `shift+tab` previous, `ctrl+a` add a key, `ctrl+s` save, `esc` cancel |
 | Delete prompt | `y` delete, `n` or `esc` keep |
@@ -273,12 +275,106 @@ Other things to know:
 | `envbind exec [NAME] -- cmd [args...]` | Run one command with the binding |
 | `envbind arm [--shell PATH] [NAME]` | Print shell code for your current shell |
 | `envbind direnv [NAME]` | Print shell code for a direnv `.envrc` |
+| `envbind sync [status] [--prefer-local\|--prefer-remote]` | Sync bindings with an encrypted Turso database |
 | `envbind config [show\|init\|set\|get]` | Show or change default settings |
 | `envbind --version` | Print the version |
 | `envbind --help` | Show help |
 
 `NAME` can be left out of `deploy`, `exec`, `arm`, and `direnv` after you set
 `default_binding` in the config.
+
+## Keep bindings in sync across computers (Turso)
+
+This is optional. It stores your bindings in a [Turso](https://turso.tech/)
+database (hosted libSQL) so several computers can share them. Everything is
+encrypted on your computer before upload; Turso only ever sees ciphertext.
+
+Requirements:
+
+- A Turso database URL (`libsql://` or `https://`) and auth token. Plain
+  `http://` is refused except for localhost.
+- A sync passphrase of at least 12 characters that you choose. All computers
+  must use the same passphrase. envbind does not store it and cannot recover
+  it.
+
+Set three environment variables for the command you run:
+
+```sh
+TURSO_DATABASE_URL="libsql://your-db.turso.io" \
+TURSO_AUTH_TOKEN="your-turso-token" \
+ENVBIND_SYNC_KEY="your long sync passphrase" \
+envbind sync
+```
+
+Avoid putting these in your shell profile with `export`: environment
+variables are readable by other processes running as your user, and your
+Turso token lets its holder modify or delete the remote rows. Prefer supplying
+them per command or from a password manager.
+
+Optionally set `ENVBIND_DEVICE_ID` to name this computer (defaults to its
+hostname).
+
+Then run:
+
+```sh
+envbind sync            # two-way sync
+envbind sync status     # show what would change, without changing anything
+```
+
+In the TUI, press `s` on the vault list to run the same two-way sync. The
+header shows `syncing…` while it runs; afterwards a status line reports pushed,
+pulled, and unchanged counts, or an error line lists conflicts. Conflicts need
+the CLI flags below to resolve.
+
+What happens on a sync:
+
+- New or changed local keys are encrypted and uploaded.
+- New or changed remote keys are decrypted and saved into your keyring.
+- Removed keys are tracked with tombstones so they disappear on other
+  computers too.
+- Unchanged keys are left alone.
+
+If both this computer and the remote changed the same key since the last sync,
+envbind stops and lists the conflicts instead of choosing for you. Resolve by
+running again with one of:
+
+```sh
+envbind sync --prefer-local    # keep this computer's value for conflicts
+envbind sync --prefer-remote   # use the remote value for conflicts
+```
+
+How the encryption works:
+
+- Your passphrase is turned into a key with Argon2id (64 MiB, 3 rounds), salted
+  with a random salt stored in the database. The KDF parameters are stored
+  alongside the salt (`kdf_params`) so future changes can be versioned;
+  unknown or out-of-range parameters from the remote are rejected.
+- Each row's binding name, key name, and value are encrypted together with
+  AES-256-GCM using a fresh random nonce. The row ID is a keyed hash, so Turso
+  cannot read names or values. The encrypted data is also bound to the row's
+  `deleted` flag, timestamp, and device ID, so changing that metadata in the
+  database makes decryption fail.
+- Local sync state is kept in the cache directory (`~/.cache/envbind/sync/`).
+  It stores keyed hashes and binding/key names, never secret values.
+
+Things to know:
+
+- **Lose the passphrase, lose the remote copy.** There is no recovery key. Keep
+  a backup of the passphrase.
+- Turso can see how many rows you have, their sizes, when they change, stable
+  keyed row IDs (so it can tell when the same name is reused), and the device
+  ID (your hostname unless you set `ENVBIND_DEVICE_ID`).
+- Anyone with your Turso token can delete, roll back to older encrypted rows,
+  or tamper with rows (tampering makes decryption fail; rollback is accepted as
+  a normal remote change).
+- Conflicts are not auto-merged; the sync stops until you pick a side.
+- Deleted rows stay in Turso as encrypted tombstones; purge support is not
+  included yet.
+- Anyone with access to the database *and* the passphrase can read your
+  secrets, so protect both.
+- `envbind sync status` is read-only: on a fresh database it reports
+  `initialized=false` without creating tables or salt. Running a real sync
+  creates them.
 
 ## Settings
 
@@ -344,6 +440,9 @@ What envbind does for you:
   backslashes, and new lines.
 - Stored names and values are cleaned before display so they cannot send
   hidden control codes to your terminal.
+- Turso sync encrypts binding names, key names, and values on your computer
+  before upload. The sync passphrase and Turso token are read from environment
+  variables and are never written to the config file.
 - Config changes are written atomically with user-only permissions.
 - Concurrent changes to the vault are serialized so one change cannot erase
   another.

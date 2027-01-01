@@ -37,6 +37,7 @@ Commands:
   exec    Run one command carrying a binding
   config  Show or change defaults (default_binding, shell, keyring_service)
   direnv  Print POSIX shell code for use inside a direnv .envrc
+  sync    Sync bindings with an encrypted Turso database
 
 NAME defaults to config default_binding when omitted.
 Run "envbind" with no command to open the TUI.
@@ -81,6 +82,8 @@ func Run(args []string, deps Deps) int {
 		return cmdConfig(args[1:], deps)
 	case "direnv":
 		return cmdDirenv(args[1:], deps)
+	case "sync":
+		return cmdSync(args[1:], deps)
 	default:
 		fmt.Fprintf(deps.Stderr, "unknown command %q\n", args[0])
 		return 2

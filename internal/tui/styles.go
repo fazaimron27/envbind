@@ -41,6 +41,7 @@ var (
 	badgeStyle      = lipgloss.NewStyle().Foreground(colTeal)
 	badgeWarnStyle  = lipgloss.NewStyle().Bold(true).Foreground(colAccent)
 	errStyle        = lipgloss.NewStyle().Bold(true).Foreground(colDanger)
+	statusStyle     = lipgloss.NewStyle().Bold(true).Foreground(colSuccess)
 	emptyTitleStyle = lipgloss.NewStyle().Bold(true).Foreground(colInk)
 	emptyHintStyle  = lipgloss.NewStyle().Foreground(colMuted)
 	indexStyle      = lipgloss.NewStyle().Foreground(colMuted)

@@ -3,7 +3,7 @@ package tui
 import "charm.land/bubbles/v2/key"
 
 type keyMap struct {
-	Up, Down, Open, New, Delete, Edit, Back, Reveal, Save, Confirm, Cancel, Quit key.Binding
+	Up, Down, Open, New, Delete, Edit, Back, Reveal, Save, Confirm, Cancel, Quit, Sync key.Binding
 }
 
 var keys = keyMap{
@@ -19,4 +19,5 @@ var keys = keyMap{
 	Confirm: key.NewBinding(key.WithKeys("y"), key.WithHelp("y", "burn")),
 	Cancel:  key.NewBinding(key.WithKeys("n", "esc"), key.WithHelp("n/esc", "keep")),
 	Quit:    key.NewBinding(key.WithKeys("q", "ctrl+c"), key.WithHelp("q", "quit")),
+	Sync:    key.NewBinding(key.WithKeys("s"), key.WithHelp("s", "sync")),
 }

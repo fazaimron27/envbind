@@ -1,8 +1,11 @@
 package tui
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/textinput"
@@ -10,6 +13,7 @@ import (
 
 	"github.com/fazaimron27/envbind/internal/binding"
 	"github.com/fazaimron27/envbind/internal/store"
+	"github.com/fazaimron27/envbind/internal/sync"
 )
 
 type screen int
@@ -38,6 +42,17 @@ type savedMsg struct{ err error }
 type deletedMsg struct{ err error }
 type launchedMsg struct{ err error }
 
+type syncedMsg struct {
+	res sync.Result
+	err error
+}
+
+// SyncFunc runs one bidirectional sync. It is injected by the CLI layer so the
+// TUI does not read Turso configuration itself.
+type SyncFunc func(ctx context.Context) (sync.Result, error)
+
+const tuiSyncTimeout = 60 * time.Second
+
 // Model is the Bubble Tea model for envbind.
 type Model struct {
 	store         store.Store
@@ -54,6 +69,8 @@ type Model struct {
 	listSeq       int
 	listOffset    int
 	saving        bool
+	syncing       bool
+	status        string
 
 	nameInput        textinput.Model
 	rows             []editRow
@@ -64,6 +81,7 @@ type Model struct {
 	hasDiscardTarget bool
 
 	shellPath string
+	syncFn    SyncFunc
 }
 
 type editRow struct {
@@ -79,7 +97,12 @@ func New(s store.Store) Model {
 // NewWithShell returns a model that deploys the given shell path instead of
 // $SHELL. An empty path keeps the $SHELL fallback.
 func NewWithShell(s store.Store, shellPath string) Model {
-	return Model{store: s, screen: screenList, shellPath: shellPath, loading: true}
+	return NewWithOptions(s, shellPath, nil)
+}
+
+// NewWithOptions returns a model with shell and sync configuration.
+func NewWithOptions(s store.Store, shellPath string, syncFn SyncFunc) Model {
+	return Model{store: s, screen: screenList, shellPath: shellPath, syncFn: syncFn, loading: true}
 }
 
 func (m Model) Init() tea.Cmd {
@@ -197,6 +220,22 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.err = nil
 		}
 		return m, nil
+	case syncedMsg:
+		m.syncing = false
+		if msg.err != nil {
+			m.err = msg.err
+			return m, nil
+		}
+		m.err = nil
+		r := msg.res
+		m.status = fmt.Sprintf("Synced: %d pushed, %d pulled, %d unchanged", r.Pushed, r.Pulled, r.Unchanged)
+		if len(r.Conflicts) > 0 {
+			m.status = ""
+			m.err = fmt.Errorf("sync conflicts: %s; resolve with envbind sync --prefer-local or --prefer-remote", strings.Join(r.Conflicts, ", "))
+		}
+		m.loading = true
+		m.listSeq++
+		return m, loadList(m.store, m.listSeq)
 	case tea.KeyPressMsg:
 		if m.screen == screenEdit && m.saving {
 			return m, nil
@@ -262,6 +301,24 @@ func (m Model) handleListKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.pendingDelete = m.bindings[m.cursor]
 			m.screen = screenConfirm
 		}
+	case key.Matches(msg, keys.Sync):
+		if m.syncing {
+			return m, nil
+		}
+		if m.syncFn == nil {
+			m.err = errors.New("sync is not configured")
+			return m, nil
+		}
+		m.syncing = true
+		m.err = nil
+		m.status = ""
+		fn := m.syncFn
+		return m, func() tea.Msg {
+			ctx, cancel := context.WithTimeout(context.Background(), tuiSyncTimeout)
+			defer cancel()
+			res, err := fn(ctx)
+			return syncedMsg{res: res, err: err}
+		}
 	}
 	return m, nil
 }
@@ -295,11 +352,21 @@ func (m Model) View() tea.View {
 			right = "saving…"
 		}
 	}
+	if m.syncing {
+		if right != "" {
+			right += " · syncing…"
+		} else {
+			right = "syncing…"
+		}
+	}
 	header := headerView(m, f.width, right)
 	body := m.bodyView(f)
 	out := header + "\n" + body
 	if m.err != nil {
 		out += "\n" + errStyle.Render(" Error ") + " " + sanitizeDisplay(m.err.Error())
+	}
+	if m.status != "" {
+		out += "\n" + statusStyle.Render(" ") + " " + sanitizeDisplay(m.status)
 	}
 	out += "\n" + m.footerView()
 	v := tea.NewView(indentBlock(out, f.indent))
@@ -326,9 +393,9 @@ func (m Model) footerView() string {
 	switch m.screen {
 	case screenList:
 		if len(m.bindings) == 0 {
-			return keyHints("n", "stash a binding", "q", "quit")
+			return keyHints("n", "stash a binding", "s", "sync", "q", "quit")
 		}
-		return keyHints("enter", "open", "n", "stash", "d", "burn", "q", "quit")
+		return keyHints("enter", "open", "n", "stash", "d", "burn", "s", "sync", "q", "quit")
 	case screenDetail:
 		return keyHints("enter", "deploy", "r", "peek/hide", "e", "edit", "esc", "back", "q", "quit")
 	case screenEdit:
@@ -465,6 +532,11 @@ func Run(s store.Store) error {
 
 // RunWithShell starts the TUI program using shellPath for deploys.
 func RunWithShell(s store.Store, shellPath string) error {
-	_, err := tea.NewProgram(NewWithShell(s, shellPath)).Run()
+	return RunWithOptions(s, shellPath, nil)
+}
+
+// RunWithOptions starts the TUI program with shell and sync configuration.
+func RunWithOptions(s store.Store, shellPath string, syncFn SyncFunc) error {
+	_, err := tea.NewProgram(NewWithOptions(s, shellPath, syncFn)).Run()
 	return err
 }

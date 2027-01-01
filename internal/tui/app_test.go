@@ -13,6 +13,7 @@ import (
 
 	"github.com/fazaimron27/envbind/internal/binding"
 	"github.com/fazaimron27/envbind/internal/store"
+	"github.com/fazaimron27/envbind/internal/sync"
 )
 
 func testBinding() binding.Binding {
@@ -452,5 +453,57 @@ func TestDeleteFailureKeepsModalName(t *testing.T) {
 	}
 	if m.loading {
 		t.Fatal("loading not cleared on error")
+	}
+}
+
+func TestSyncKeyRunsAsyncSync(t *testing.T) {
+	called := false
+	fn := func(ctx context.Context) (sync.Result, error) {
+		called = true
+		return sync.Result{Pushed: 2, Pulled: 1, Unchanged: 3}, nil
+	}
+	m := NewWithOptions(store.NewMemory(), "", fn).withBindings(nil)
+	next, cmd := m.Update(press('s'))
+	m = next.(Model)
+	if cmd == nil || !m.syncing {
+		t.Fatalf("cmd=%v syncing=%v", cmd, m.syncing)
+	}
+	msg := cmd()
+	if !called {
+		t.Fatal("sync func not called")
+	}
+	next, reload := m.Update(msg)
+	m = next.(Model)
+	if m.syncing || m.err != nil {
+		t.Fatalf("syncing=%v err=%v", m.syncing, m.err)
+	}
+	if !strings.Contains(m.status, "Synced: 2 pushed, 1 pulled, 3 unchanged") {
+		t.Fatalf("status = %q", m.status)
+	}
+	if reload == nil {
+		t.Fatal("expected list reload after sync")
+	}
+}
+
+func TestSyncWithoutConfigShowsError(t *testing.T) {
+	m := New(store.NewMemory())
+	next, cmd := m.Update(press('s'))
+	m = next.(Model)
+	if cmd != nil || m.err == nil || !strings.Contains(m.err.Error(), "sync is not configured") {
+		t.Fatalf("cmd=%v err=%v", cmd, m.err)
+	}
+}
+
+func TestSyncConflictsShowError(t *testing.T) {
+	fn := func(context.Context) (sync.Result, error) {
+		return sync.Result{Conflicts: []string{"dev/A"}}, nil
+	}
+	m := NewWithOptions(store.NewMemory(), "", fn)
+	next, cmd := m.Update(press('s'))
+	m = next.(Model)
+	next, _ = m.Update(cmd())
+	m = next.(Model)
+	if m.err == nil || !strings.Contains(m.err.Error(), "sync conflicts: dev/A") || m.status != "" {
+		t.Fatalf("err=%v status=%q", m.err, m.status)
 	}
 }
