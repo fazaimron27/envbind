@@ -50,16 +50,16 @@ DATABASE_URL = postgres://localhost/app
 ### Download a release
 
 Download the archive for your system from the
-[v0.0.2 release page](https://github.com/fazaimron27/envbind/releases/tag/v0.0.2)
+[v0.0.3 release page](https://github.com/fazaimron27/envbind/releases/tag/v0.0.3)
 (Linux or macOS, Intel or Apple Silicon/ARM).
 
 Example for Linux on a standard Intel/AMD computer:
 
 ```sh
-curl -LO https://github.com/fazaimron27/envbind/releases/download/v0.0.2/envbind_0.0.2_linux_amd64.tar.gz
-curl -LO https://github.com/fazaimron27/envbind/releases/download/v0.0.2/checksums.txt
+curl -LO https://github.com/fazaimron27/envbind/releases/download/v0.0.3/envbind_0.0.3_linux_amd64.tar.gz
+curl -LO https://github.com/fazaimron27/envbind/releases/download/v0.0.3/checksums.txt
 sha256sum -c checksums.txt --ignore-missing
-tar -xzf envbind_0.0.2_linux_amd64.tar.gz envbind
+tar -xzf envbind_0.0.3_linux_amd64.tar.gz envbind
 install -Dm755 ./envbind ~/.local/bin/envbind
 envbind --version
 ```
@@ -81,7 +81,7 @@ install -Dm755 ./envbind ~/.local/bin/envbind
 Or install directly with Go:
 
 ```sh
-go install github.com/fazaimron27/envbind/cmd/envbind@v0.0.2
+go install github.com/fazaimron27/envbind/cmd/envbind@v0.0.3
 ```
 
 See [CHANGELOG.md](CHANGELOG.md) for what changed in each release.

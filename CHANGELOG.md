@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## [0.0.3] - 2027-01-01
 
 - Add `envbind import --dotenv FILE [NAME]` and `envbind export --format dotenv|json [NAME]`.
 - Add sync rekeying (`envbind sync rekey`), tombstone purge (`envbind sync purge`), and keyring/interactive passphrase storage (`envbind sync passphrase set|clear`).
